@@ -49,7 +49,9 @@ use bevy::camera::visibility::{InheritedVisibility, RenderLayers, VisibilitySyst
 use bevy::camera::CameraMainTextureUsages;
 use bevy::core_pipeline::prepass::DeferredPrepass;
 use bevy::ecs::system::SystemParam;
-use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, PointLight, SpotLight, VolumetricLight};
+use bevy::light::{
+    EnvironmentMapLight, GeneratedEnvironmentMapLight, PointLight, SpotLight, VolumetricFog, VolumetricLight,
+};
 use bevy::mesh::{Indices, MeshRaytracingFlags, MeshVertexAttributeId, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::pbr::{
@@ -141,14 +143,35 @@ impl Plugin for SolariPlugin {
         app.add_observer(on_solari_lighting_inserted);
         app.add_observer(on_solari_lighting_removed);
         app.add_observer(on_camera3d_inserted);
+        // With no `SolariGi` and no `SolariLighting` anywhere, and nothing left
+        // switched on from last time, these find nothing to add or take away.
         app.add_systems(
             Update,
             (
-                sync_solari_cameras,
-                manage_solari_render_mode,
-                sync_shadow_map_suppression,
-                reset_history_on_sun_change,
-                restore_filtered_sky_probe,
+                sync_solari_cameras.run_if(
+                    any_with_component::<SolariGi>.or_else(any_with_component::<SolariLighting>),
+                ),
+                manage_solari_render_mode.run_if(
+                    any_with_component::<SolariLighting>
+                        .or_else(|state: Res<SolariActive>| state.0),
+                ),
+                sync_shadow_map_suppression.run_if(
+                    any_with_component::<SolariLighting>
+                        .or_else(|suppress: Res<SuppressShadowMaps>| suppress.0),
+                ),
+                // Also run on the frame the last camera goes, so the remembered
+                // sun is cleared and a camera that comes back resets its history.
+                reset_history_on_sun_change.run_if(
+                    any_with_component::<SolariLighting>
+                        .or_eager(any_component_removed::<SolariLighting>),
+                ),
+                // A probe needs restoring only once it is edited or a camera
+                // stops being traced; either is newer than this system's last run.
+                restore_filtered_sky_probe.run_if(
+                    any_match_filter::<Changed<AtmosphereEnvironmentMapLight>>
+                        .or_eager(any_component_removed::<SolariLighting>)
+                        .or_eager(any_component_removed::<bevy::solari::pathtracer::Pathtracer>),
+                ),
             ),
         );
         app.init_resource::<SuppressShadowMaps>();
@@ -1478,28 +1501,37 @@ fn sync_shadow_map_suppression(
 /// Suppression is off by default, so the missing frame reads as "not
 /// suppressed", which is right.
 ///
-/// A light with `VolumetricLight` keeps its shadow map. Volumetric fog is
-/// drawn by Bevy's own pass, not by Solari, and it reads the light's shadow map
-/// to know which parts of the fog are in shade. Without one, every part of the
-/// fog was sunlit, inside walls included, and from outside a building its
-/// interior disappeared behind a bright wash that looked like lost textures.
+/// A light with `VolumetricLight` keeps its shadow map while a view draws
+/// volumetric fog. That fog is drawn by Bevy's own pass, not by Solari, and it
+/// reads the light's shadow map to know which parts of the fog are in shade.
+/// Without one, every part of the fog was sunlit, inside walls included, and
+/// from outside a building its interior disappeared behind a bright wash that
+/// looked like lost textures.
+///
+/// Only while a view draws fog, though: `VolumetricLight` on its own reads
+/// nothing. A sun carries it by default so god rays work the moment fog is
+/// added, and keeping the map for that alone rendered every cascade under
+/// Solari for no reader, 1.9 ms of GPU time a frame in the Bistro. The fog
+/// pass runs only for views carrying `VolumetricFog`, so that is the test.
 fn suppress_shadow_maps(
     suppress: Option<Res<SuppressShadowMaps>>,
+    fog_views: Query<(), With<VolumetricFog>>,
     mut directional: Query<(&mut ExtractedDirectionalLight, Has<VolumetricLight>)>,
     mut point: Query<(&mut ExtractedPointLight, Has<VolumetricLight>)>,
 ) {
     if !suppress.is_some_and(|s| s.0) {
         return;
     }
+    let fog_reads_shadows = !fog_views.is_empty();
     for (mut light, volumetric) in &mut directional {
-        if light.shadow_maps_enabled && !volumetric {
+        if light.shadow_maps_enabled && !(volumetric && fog_reads_shadows) {
             light.shadow_maps_enabled = false;
         }
     }
     // Spot lights extract as `ExtractedPointLight` with `spot_light_angles` set,
     // so this covers them too.
     for (mut light, volumetric) in &mut point {
-        if light.shadow_maps_enabled && !volumetric {
+        if light.shadow_maps_enabled && !(volumetric && fog_reads_shadows) {
             light.shadow_maps_enabled = false;
         }
     }

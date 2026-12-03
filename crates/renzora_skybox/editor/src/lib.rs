@@ -295,7 +295,8 @@ pub struct SkyboxEditorPlugin;
 impl Plugin for SkyboxEditorPlugin {
     fn build(&self, app: &mut App) {
         info!("[editor] SkyboxEditorPlugin");
-        app.register_inspector(inspector_entry());
+        app.register_inspector(inspector_entry())
+            .inspector_reads::<SkyboxData>("skybox");
         app.register_native_inspector_ui("skybox", native_inspector::skybox_native);
         app.add_systems(
             Update,
@@ -304,7 +305,7 @@ impl Plugin for SkyboxEditorPlugin {
                 // nothing, and it walks `SkyboxRoot`s only.
                 native_inspector::rebuild_skybox
                     .run_if(any_with_component::<native_inspector::SkyboxRoot>),
-                native_inspector::sky_browse_click,
+                native_inspector::sky_browse_click.in_set(renzora_ember::UiInteractionReactions),
             )
                 .run_if(in_state(renzora_project_api::SplashState::Editor)),
         );

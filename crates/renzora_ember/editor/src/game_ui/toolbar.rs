@@ -51,7 +51,12 @@ struct UiToolbarRow;
 pub(crate) fn register(app: &mut App) {
     app.add_systems(
         Update,
-        (toolbar_click, sync_toolbar_order).run_if(in_state(SplashState::Editor)),
+        (
+            toolbar_click.in_set(renzora_ember::UiInteractionReactions),
+            // Needs the toolbar row; its `Local` only caches the saved order.
+            sync_toolbar_order.run_if(any_with_component::<UiToolbarRow>),
+        )
+            .run_if(in_state(SplashState::Editor)),
     );
 }
 

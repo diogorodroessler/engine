@@ -1,5 +1,114 @@
 # Renzora Engine `r1-alpha8`
 
+## 2026-12-03 20:27
+- fix(editor): the bottom panel keeps its tabs after stopping a game played in the Game panel
+
+## 2026-12-03 19:55
+- perf(rendering): under Solari, a sun with Volumetric Light no longer renders its shadow map when no camera draws volumetric fog
+- perf(rendering): Solari traces its lighting at Quality resolution by default instead of Native
+
+## 2026-12-03 19:36
+- perf(rendering): SSIL's gather reads a prepared half-resolution depth and normal texture, so it takes less GPU time
+
+## 2026-12-03 19:12
+- perf(editor): Inspector fields update only when their component changes instead of every frame
+- feat(editor): `inspector_reads` lets a plugin's Inspector section say which components its fields read
+- perf(editor): the status bar redraws its readouts only when one of them changes
+
+## 2026-12-03 18:36
+- feat(editor): `RENZORA_UI_CHURN` also prints the UI's reactive binding costs to the Console
+
+## 2026-12-03 18:13
+- perf(network): networking no longer holds up the other systems each frame when there is no session
+
+## 2026-12-03 18:11
+- perf(editor): the viewport's per-frame check for scene changes takes less time
+
+## 2026-12-03 18:00
+- perf(rendering): virtual geometry no longer re-checks every converted mesh each frame, only the ones that changed
+
+## 2026-12-03 17:50
+- perf(editor): with Realtime on, the viewport's gizmo overlay no longer redraws on frames where nothing changed
+
+## 2026-12-03 17:34
+- perf(clouds): clouds are no longer marched behind buildings and terrain that hide them
+
+## 2026-12-03 17:22
+- perf(rendering): SSIL skips taps that cannot add light and keeps its history at half resolution
+- feat(profiler): SSIL's gather, blur, composite and history steps are timed separately
+
+## 2026-12-03 17:16
+- perf(clouds): the clouds' sky-lighting probe no longer re-renders every frame while the sky lighting is settled
+
+## 2026-12-03 17:11
+- fix(profiler): GPU passes that run once per camera, such as SSIL and shadows, now report their real cost instead of almost nothing
+
+## 2026-12-03 16:54
+- perf(rendering): virtual geometry no longer rebuilds its instance list on frames where nothing in the scene changed
+- perf(editor): the editor window no longer renders into an unused multisampled buffer
+
+## 2026-12-03 15:08
+- fix(rendering): SSR no longer washes out rough surfaces such as foliage and stone or makes them look metallic
+
+## 2026-12-03 14:16
+- perf(inspector): flipping a section's switch or changing an enum rebuilds only that section, so the inspector no longer jumps its scroll
+
+## 2026-12-03 14:06
+- fix(rendering): SSR and SSIL can no longer be switched on in a forward project, where SSR blacked out or flickered the picture
+
+## 2026-12-03 12:57
+- perf(clouds): clouds are marched at half resolution, so looking up at a cloudy sky no longer halves the frame rate
+
+## 2026-12-03 12:33
+- perf(ui): the UI draw order is only rebuilt on frames where a node, its parent or its z-index changed
+
+## 2026-12-03 12:24
+- perf(engine): 2D draw order is no longer worked out in scenes with no 2D content
+- perf(virtual-geometry): meshes that are not from an `.rvg` model are no longer looked up again every frame
+
+## 2026-12-03 12:21
+- perf(editor): about 500 editor and engine systems no longer run on frames where they have nothing to do
+- fix(viewport): the 2D eyedropper no longer marks the viewport settings changed every frame
+
+## 2026-12-03 10:39
+- perf(ui): nested UI clips against one merged rect instead of one per clipping ancestor, so the UI takes less render time each frame
+
+## 2026-12-03 10:06
+- feat(companion): the profiler counts the UI nodes and text glyphs drawn each frame, and how many of them are clipped away
+
+## 2026-12-03 09:56
+- feat(companion): the profiler says which render pass each command buffer was recorded for
+
+## 2026-12-03 09:44
+- perf(editor): the memory breakdown measures meshes, images and materials only when it is read, instead of twice a second
+
+## 2026-12-03 09:29
+- fix(editor): a large scene no longer makes the editor hitch every two seconds while idle
+
+## 2026-12-03 09:15
+- perf(editor): the timeline, viewport toolbar and dock layout saving no longer redo work every frame while idle
+
+## 2026-12-03 07:53
+- perf(ecs): systems that take only a few microseconds run in batches spread over the thread pool, and the scheduler only re-checks systems whose blockers changed
+- perf(editor): button click handlers are skipped on frames where nothing was hovered, pressed or typed
+
+## 2026-12-03 07:24
+- perf(ecs): systems that take only a few microseconds run directly in the scheduler instead of as separate tasks
+
+## 2026-12-03 06:49
+- feat(companion): each step of a critical path says why it waited: ordering, conflicting data access, an exclusive system, a sync point, or the executor
+
+## 2026-12-03 06:14
+- feat(companion): the profiler marks sync points, exclusive systems and the executor in the timeline and shows how busy each thread was
+- feat(companion): a frame breakdown panel shows each thread's work, scheduling and idle time and each schedule's critical path
+- feat(companion): `profiler_frame` lays out how one frame ran for an AI assistant, critical paths included
+
+## 2026-12-03 05:12
+- perf(editor): the editor's widgets skip their per-frame work while they are not on screen or nothing is being pressed
+- perf(editor): the export dialog and the animation, tilemap and particle editors stop running their systems while they are closed or idle
+- fix(marketplace): the Library keeps fetching and installing while its tab is hidden
+- feat(companion): `profiler_summary` can list every system instead of stopping at 100
+
 ## 2026-12-02 22:53
 - fix(sdk): `renzora::grid` resolves again in plugins, holding both the ground grid and the 2D tile grid
 

@@ -32,7 +32,7 @@ use renzora_ember::widgets::{
     text_input, toggle_switch, EmberTextInput, HoverTooltip, MenuAction, ScreenMenu, Section,
 };
 use renzora_ember::theme::{accent, faint_bg, rgb, section_bg, text_muted, text_primary};
-use renzora_ember::UiInteraction;
+use renzora_ember::{UiInteraction, UiInteractionReactions};
 use renzora_scripting::{ScriptComponent, ScriptEngine, ScriptValue};
 
 pub fn register(app: &mut App) {
@@ -65,14 +65,14 @@ pub fn register(app: &mut App) {
             // Exclusive, a sync point for the schedule even when it finds
             // nothing, and it walks `ScriptsRoot`s only.
             rebuild_scripts.run_if(any_with_component::<ScriptsRoot>),
-            remember_script_sections,
-            script_remove_click,
-            script_preview_click,
-            script_open_click,
-            add_script_drop,
+            // Reacts only to `Changed<Section>` on script sections.
+            remember_script_sections.run_if(any_with_component::<ScriptSectionKey>),
+            (script_remove_click, script_preview_click, script_open_click, add_script_open)
+                .in_set(UiInteractionReactions),
+            add_script_drop.run_if(crate::panel::asset_dropped),
             add_script_drop_highlight,
-            add_script_open,
-            focus_script_search,
+            // Reacts only to `Added<ScriptSearch>`.
+            focus_script_search.run_if(any_with_component::<ScriptSearch>),
         )
             .run_if(in_state(SplashState::Editor))
             .run_if(renzora_ember::dock::panel_active("inspector")),

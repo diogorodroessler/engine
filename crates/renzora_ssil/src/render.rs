@@ -1,6 +1,9 @@
 //! The GPU half of SSIL, in [`RenderPhase::Gi`]: after the main pass has lit
 //! the frame and before TAA, so the bounce is part of what TAA accumulates.
 //!
+//! 0. **Prepare**, at half resolution: the view-space z and normal of every
+//!    pixel a tap can land on, so the taps read four bytes each from a packed
+//!    texture instead of scattered full-resolution depth and G-buffer texels.
 //! 1. **Gather**, at half resolution: ASSAO's mirrored disk taps read last
 //!    frame's colour from the history's blurred mip, and write the light, the
 //!    obscurance and the packed depth edges.
@@ -9,9 +12,12 @@
 //! 3. **Composite**, at full resolution: the blurred result read bilinearly,
 //!    the blocked ambient light taken off and the bounce put on, both on the
 //!    pixel's diffuse colour from the G-buffer.
-//! 4. **History**: the finished frame copied into a full-resolution texture
+//! 4. **History**: the finished frame averaged into a half-resolution texture
 //!    and downsampled through its mips to 1x1, for the next frame's gather. It
 //!    holds this frame's bounce too, so light keeps bouncing over frames.
+//!
+//! Each step is timed on its own under the pass (`ssil/ssil_gather`,
+//! `ssil/ssil_blur`, ...), so a profile says which one the time goes to.
 
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::FullscreenShader;
@@ -48,6 +54,12 @@ use crate::Ssil;
 const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Four depth edges, two bits each.
 const EDGES_FORMAT: TextureFormat = TextureFormat::R8Unorm;
+/// The prepared view-space z. Full float: a 16-bit z is off by centimetres at
+/// the fade distance, which the obscurance test reads as geometry.
+const VIEW_Z_FORMAT: TextureFormat = TextureFormat::R32Float;
+/// The prepared view-space normal. Ten bits a component is finer than the
+/// normal-rejection ramp it feeds, and still four bytes a texel.
+const NORMAL_FORMAT: TextureFormat = TextureFormat::Rgb10a2Unorm;
 /// The history mip the taps read. At 1/32 of the screen it stands for an area
 /// rather than a pixel: the taps then sample light that is already smooth,
 /// which is most of what keeps them from noise.
@@ -127,6 +139,7 @@ struct SsilUniform {
 
 #[derive(Resource)]
 struct SsilPipelines {
+    prepare_layout: BindGroupLayoutDescriptor,
     gather_layout: BindGroupLayoutDescriptor,
     blur_layout: BindGroupLayoutDescriptor,
     downsample_layout: BindGroupLayoutDescriptor,
@@ -137,6 +150,7 @@ struct SsilPipelines {
     /// Bound in place of an environment light when the camera has none. The
     /// ambient scale is 0 then, so it is never read.
     no_environment: TextureView,
+    prepare: CachedRenderPipelineId,
     gather: CachedRenderPipelineId,
     blur_wide: CachedRenderPipelineId,
     blur_smart: CachedRenderPipelineId,
@@ -151,19 +165,35 @@ fn init_pipelines(
     fullscreen: Res<FullscreenShader>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    // One shader holds all five entry points, so each binding has one index
+    // One shader holds all six entry points, so each binding has one index
     // across them; a pass's layout lists only the ones it reads.
     let depth = || texture_depth_2d();
     let gbuffer = || texture_2d(TextureSampleType::Uint);
     let color = || texture_2d(TextureSampleType::Float { filterable: true });
+    // Read with `textureLoad` only, and R32Float is not filterable everywhere.
+    let loaded = || texture_2d(TextureSampleType::Float { filterable: false });
     let filtering = || sampler(SamplerBindingType::Filtering);
     let uniform = || uniform_buffer_sized(false, None);
     let layout = BindGroupLayoutDescriptor::new;
+    let prepare_layout = layout(
+        "ssil_prepare_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            ((0, depth()), (1, gbuffer()), (4, uniform())),
+        ),
+    );
     let gather_layout = layout(
         "ssil_gather_layout",
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
-            ((0, depth()), (1, gbuffer()), (4, uniform()), (7, color()), (8, filtering())),
+            (
+                (1, gbuffer()),
+                (4, uniform()),
+                (7, color()),
+                (8, filtering()),
+                (12, loaded()),
+                (13, loaded()),
+            ),
         ),
     );
     let blur_layout = layout(
@@ -219,6 +249,12 @@ fn init_pipelines(
             ..default()
         })
     };
+    let prepare = pipeline(
+        "ssil_prepare",
+        &prepare_layout,
+        "prepare",
+        vec![target(VIEW_Z_FORMAT), target(NORMAL_FORMAT)],
+    );
     let gather = pipeline(
         "ssil_gather",
         &gather_layout,
@@ -271,6 +307,7 @@ fn init_pipelines(
             ..default()
         });
     commands.insert_resource(SsilPipelines {
+        prepare_layout,
         gather_layout,
         blur_layout,
         downsample_layout,
@@ -279,6 +316,7 @@ fn init_pipelines(
         mip: sampler_with("ssil_mip", AddressMode::ClampToEdge, MipmapFilterMode::Linear),
         mirror: sampler_with("ssil_mirror", AddressMode::MirrorRepeat, MipmapFilterMode::Nearest),
         no_environment,
+        prepare,
         gather,
         blur_wide,
         blur_smart,
@@ -347,6 +385,8 @@ struct SsilHistories(HashMap<Entity, History>);
 #[derive(Component)]
 struct PreparedSsil {
     uniform: Buffer,
+    view_z: CachedTexture,
+    normals: CachedTexture,
     light: CachedTexture,
     scratch: CachedTexture,
     edges: CachedTexture,
@@ -393,6 +433,8 @@ fn prepare(
                 },
             )
         };
+        let view_z = half_texture("ssil_view_z", VIEW_Z_FORMAT);
+        let normals = half_texture("ssil_normals", NORMAL_FORMAT);
         let light = half_texture("ssil_light", HDR_FORMAT);
         let scratch = half_texture("ssil_scratch", HDR_FORMAT);
         let edges = half_texture("ssil_edges", EDGES_FORMAT);
@@ -400,15 +442,23 @@ fn prepare(
         let world_from_view = view.world_from_view.to_matrix();
         let view_from_world = world_from_view.inverse();
         let clip_from_world = view.clip_from_view * view_from_world;
-        let history = histories.0.entry(entity).or_insert_with(|| History::new(&render_device, full, clip_from_world));
-        if history.size != full {
-            *history = History::new(&render_device, full, clip_from_world);
+        // Half resolution, the same size as the gather: its top level was a
+        // full-resolution copy of the frame that nothing ever read (the taps
+        // and the composite read the 1/32 level, the key the 1x1 one), which
+        // cost a full-screen pass and 13 MB at the editor's viewport size.
+        // Each level is still a 2x2 average of the one above it, so the levels
+        // that are read hold the same light as before.
+        let history = histories.0.entry(entity).or_insert_with(|| History::new(&render_device, half, clip_from_world));
+        if history.size != half {
+            *history = History::new(&render_device, half, clip_from_world);
         }
         // Last frame's matrix, taken before this frame's replaces it.
         let reprojection = history.clip_from_world * world_from_view;
         history.clip_from_world = clip_from_world;
         let average_mip = (history.mips.len() - 1) as u32;
-        let gather_mip = GATHER_MIP.min(average_mip) as f32;
+        // `GATHER_MIP` counts from full resolution; this texture starts a
+        // level down.
+        let gather_mip = (GATHER_MIP - 1).min(average_mip) as f32;
 
         // The near limit keeps the disk from outgrowing the screen up close.
         let tan_half_fov_y = 1.0 / view.clip_from_view.y_axis.y;
@@ -479,6 +529,8 @@ fn prepare(
         });
         commands.entity(entity).insert(PreparedSsil {
             uniform,
+            view_z,
+            normals,
             light,
             scratch,
             edges,
@@ -525,7 +577,8 @@ impl RenderPass for SsilPass {
         // Look every pipeline up before taking the ping-pong pair: taking it
         // flips which texture is current, and skipping the composite after
         // that would show a frame nothing was written to.
-        let (Some(gather), Some(blur_wide), Some(blur_smart), Some(downsample), Some(composite)) = (
+        let (Some(prepare), Some(gather), Some(blur_wide), Some(blur_smart), Some(downsample), Some(composite)) = (
+            pipeline_cache.get_render_pipeline(pipelines.prepare),
             pipeline_cache.get_render_pipeline(pipelines.gather),
             pipeline_cache.get_render_pipeline(pipelines.blur_wide),
             pipeline_cache.get_render_pipeline(pipelines.blur_smart),
@@ -539,16 +592,26 @@ impl RenderPass for SsilPass {
         let light = &prepared.light.default_view;
         let scratch = &prepared.scratch.default_view;
         let edges = &prepared.edges.default_view;
+        let view_z = &prepared.view_z.default_view;
+        let normals = &prepared.normals.default_view;
+
+        let prepare_group = device.create_bind_group(
+            "ssil_prepare",
+            &pipeline_cache.get_bind_group_layout(&pipelines.prepare_layout),
+            &BindGroupEntries::with_indices(((0, depth), (1, gbuffer), (4, uniform.clone()))),
+        );
+        draw(render_context, "ssil_prepare", &[view_z, normals], prepare, &prepare_group);
 
         let gather_group = device.create_bind_group(
             "ssil_gather",
             &pipeline_cache.get_bind_group_layout(&pipelines.gather_layout),
             &BindGroupEntries::with_indices((
-                (0, depth),
                 (1, gbuffer),
                 (4, uniform.clone()),
                 (7, &history.sampled),
                 (8, &pipelines.mip),
+                (12, view_z),
+                (13, normals),
             )),
         );
         draw(render_context, "ssil_gather", &[light, edges], gather, &gather_group);
@@ -592,8 +655,8 @@ impl RenderPass for SsilPass {
         );
         draw(render_context, "ssil_composite", &[frame.destination], composite, &composite_group);
 
-        // Keep the finished frame for the next one's taps: a copy into mip 0,
-        // then each mip from the one above it.
+        // Keep the finished frame for the next one's taps: a 2x2 average into
+        // mip 0 (half resolution), then each mip from the one above it.
         let downsample_layout = pipeline_cache.get_bind_group_layout(&pipelines.downsample_layout);
         let downsample_group = |input: &TextureView| {
             device.create_bind_group(
@@ -635,6 +698,10 @@ fn draw(
             })
         })
         .collect();
+    use bevy::render::diagnostic::RecordDiagnostics;
+    let diagnostics = render_context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(render_context.command_encoder(), label);
     let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some(label),
         color_attachments: &attachments,
@@ -646,6 +713,8 @@ fn draw(
     pass.set_render_pipeline(pipeline);
     pass.set_bind_group(0, bind_group, &[]);
     pass.draw(0..3, 0..1);
+    drop(pass);
+    span.end(render_context.command_encoder());
 }
 
 #[cfg(test)]

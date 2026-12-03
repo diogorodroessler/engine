@@ -55,22 +55,32 @@ impl Plugin for NodeGraphPlugin {
         app.add_plugins(UiMaterialPlugin::<CableMaterial>::default());
         app.add_plugins(UiMaterialPlugin::<GridMaterial>::default());
         app.add_plugins(view::NodeGraphViewPlugin);
+        // Everything here works on a graph view's own entities, so with no graph
+        // on screen there is nothing for it to do. `graph_zoom` is not gated on
+        // that: it reads the wheel messages, and a reader resuming when a graph
+        // opens would apply the wheel turns from before it existed. Gated on the
+        // wheel message itself it never has one left unread.
         app.add_systems(
             Update,
             (
-                graph_drag,
-                graph_pan,
-                graph_zoom,
-                graph_connect,
-                graph_remove,
-                cable_attach,
-                grid_attach,
-                apply_node_graph_style,
+                (
+                    graph_drag,
+                    graph_pan,
+                    graph_connect,
+                    graph_remove,
+                    cable_attach,
+                    grid_attach,
+                    apply_node_graph_style,
+                )
+                    .run_if(any_with_component::<GraphView>),
+                graph_zoom.run_if(on_message::<MouseWheel>),
             ),
         );
         app.add_systems(
             PostUpdate,
-            (update_endpoints, update_grid).after(bevy::ui::UiSystems::Layout),
+            (update_endpoints, update_grid)
+                .after(bevy::ui::UiSystems::Layout)
+                .run_if(any_with_component::<GraphView>),
         );
     }
 }

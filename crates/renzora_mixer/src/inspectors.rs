@@ -6,7 +6,9 @@ use renzora_editor_api::{FieldDef, FieldType, FieldValue, InspectorEntry, Inspec
 
 pub fn register_audio_inspectors(registry: &mut InspectorRegistry) {
     registry.register(audio_player_entry());
+    registry.reads::<AudioPlayer>("audio_player");
     registry.register(audio_listener_entry());
+    registry.reads::<AudioListener>("audio_listener");
 }
 
 /// Rolloff options, indexed to match the dropdown order below.
@@ -114,8 +116,7 @@ pub fn register_audio_native(app: &mut App) {
             // Exclusive, a sync point for the schedule even when it finds
             // nothing, and it walks `AudioRoot`s only.
             rebuild_audio.run_if(any_with_component::<AudioRoot>),
-            audio_remove_clip_click,
-            audio_reset_click,
+            (audio_remove_clip_click, audio_reset_click).in_set(renzora_ember::UiInteractionReactions),
         )
             .run_if(in_state(renzora_project_api::SplashState::Editor)),
     );

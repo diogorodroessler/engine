@@ -500,7 +500,8 @@ pub struct PostProcessEditorPlugin;
 impl Plugin for PostProcessEditorPlugin {
     fn build(&self, app: &mut App) {
         info!("[editor] PostProcessEditorPlugin");
-        app.register_inspector(inspector_entry());
+        app.register_inspector(inspector_entry())
+            .inspector_reads::<PostEffects>(TYPE_ID);
         app.register_native_inspector_ui(TYPE_ID, drawer);
         app.add_systems(
             Update,
@@ -508,9 +509,29 @@ impl Plugin for PostProcessEditorPlugin {
                 // Exclusive, a sync point for the schedule even when it finds
                 // nothing, and it walks `EffectsRoot`s only.
                 rebuild.run_if(any_with_component::<EffectsRoot>),
-                button_clicks,
-                drop_effect,
-                drop_highlight,
+                button_clicks.in_set(renzora_ember::UiInteractionReactions),
+                // With no drag, all either does is forget its file cache, which
+                // the frame the drag ends covers; the highlight also repaints its
+                // zones, so it keeps running while there are any. The set's
+                // tests come first: the executor checks these gates even while
+                // the set is shut, and a drag ending then would use up the
+                // removal, leaving the caches holding a file's stale answer.
+                drop_effect.run_if(
+                    in_state(SplashState::Editor)
+                        .and_then(renzora_ember::dock::panel_active("inspector"))
+                        .and_then(
+                            resource_exists::<renzora_ui::AssetDragPayload>
+                                .or_eager(resource_removed::<renzora_ui::AssetDragPayload>),
+                        ),
+                ),
+                drop_highlight.run_if(
+                    in_state(SplashState::Editor)
+                        .and_then(renzora_ember::dock::panel_active("inspector"))
+                        .and_then(
+                            any_with_component::<DropZone>
+                                .or_eager(resource_removed::<renzora_ui::AssetDragPayload>),
+                        ),
+                ),
             )
                 .run_if(in_state(SplashState::Editor))
                 .run_if(renzora_ember::dock::panel_active("inspector")),

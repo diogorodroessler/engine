@@ -24,6 +24,15 @@ is empty and the Clouds header shows an amber warning, that is the tier, not a
 fault (**Settings > Project > Rendering**). Below **High**, the march takes
 fewer steps.
 
+The march runs at half resolution, one ray for every 2x2 block of screen
+pixels, and is filtered back up over the sky. The temporal anti-aliasing fills
+in the detail, and edges against buildings and terrain stay at full
+resolution. The profiler's GPU passes list its cost as `clouds`, which grows
+with how much of the screen is sky. On a camera with a depth prepass (every
+deferred camera has one), rays behind buildings and terrain are skipped, so a
+view with little sky in it costs little. A forward camera without a prepass
+marches the whole screen.
+
 The clouds follow the camera's exposure (**EV100** in its Camera section)
 the same way the sky does, so changing the exposure brightens or dims both
 together. Their colours are tuned for a 40,000 lux sun at EV100 9.7, and they
@@ -39,9 +48,9 @@ clouds the same way.
 
 With Solari on, that copy is refreshed one cube face per frame, so it trails
 the sky by a few frames, which reflections and soft sky light never show. With
-Solari off it is rewritten whole every frame, and the filtered sky lighting
-made from it follows the overall cloud cover: it is refreshed when the sky
-changes, not as each cloud drifts.
+Solari off it is rewritten whole only while the filtered sky lighting made from
+it is being refreshed, which happens when the sky changes, not as each cloud
+drifts. Between those moments it costs nothing.
 
 Clouds do not cast shadows on the ground.
 

@@ -136,25 +136,43 @@ impl Plugin for CodeEditorPlugin {
                 // Exclusive, so a sync point for the schedule even when it walks
                 // nothing; it touches only bound editors, so it waits for one.
                 binding::code_sync.run_if(any_with_component::<binding::CodeBinding>),
-                // Recompute derived metrics (and measure the font advance) before
-                // anything reads char_w / line_h this frame.
-                systems::code_metrics,
-                systems::code_probe,
-                systems::code_measure,
-                // Fold-chevron clicks before the text click handler so a chevron
-                // press doesn't also move the caret.
-                systems::code_fold_click,
-                systems::code_pointer,
+                // Gated on an editor existing, so an editor with no code panel
+                // open pays nothing for them.
+                (
+                    // Recompute derived metrics (and measure the font advance)
+                    // before anything reads char_w / line_h this frame.
+                    systems::code_metrics,
+                    systems::code_probe,
+                    systems::code_measure,
+                    // Fold-chevron clicks before the text click handler so a
+                    // chevron press doesn't also move the caret.
+                    systems::code_fold_click,
+                    systems::code_pointer,
+                    systems::code_theme_watch,
+                    systems::code_render,
+                    systems::code_caret,
+                    systems::code_ime_position,
+                    // After the wheel and after `code_measure`, so the thumb is
+                    // placed from this frame's scroll index and row count.
+                    systems::code_scrollbar_sync,
+                )
+                    .run_if(any_with_component::<CodeEditor>),
+                // Not gated on an editor existing: a reader that resumes when
+                // an editor opens would replay the keys from before it existed.
+                // (It also acts on held chord keys without a message, so it is
+                // not gated on its message either.)
                 systems::code_input,
-                track_code_editor_focus,
-                systems::code_scroll,
-                systems::code_theme_watch,
-                systems::code_render,
-                systems::code_caret,
-                systems::code_ime_position,
-                // After the wheel and after `code_measure`, so the thumb is
-                // placed from this frame's scroll index and row count.
-                systems::code_scrollbar_sync,
+                // Gated on exactly the message it reads, which never leaves a
+                // stale one unread for later.
+                systems::code_scroll.run_if(on_message::<bevy::input::mouse::MouseWheel>),
+                // Runs every frame while the flag is up, so it is lowered when
+                // the last editor goes; while down, only an editor changing
+                // (taking focus) can raise it.
+                track_code_editor_focus.run_if(
+                    |focused: Res<AnyCodeEditorFocused>, changed: Query<(), Changed<CodeEditor>>| {
+                        focused.0 || !changed.is_empty()
+                    },
+                ),
             ),
         );
     }

@@ -458,6 +458,14 @@ pub(crate) fn extract_orbit_from_scene_camera(world: &mut World) {
 // Keybinding-driven save
 // ============================================================================
 
+/// Run condition for [`detect_file_keybindings`]: a key went down, or an
+/// action was dispatched without one (a menu, the command palette). Every
+/// shortcut it answers needs one or the other on the frame it fires.
+fn file_shortcut_may_fire(keyboard: Res<ButtonInput<KeyCode>>, keybindings: Res<KeyBindings>) -> bool {
+    keyboard.get_just_pressed().next().is_some()
+        || keybindings.dispatched.lock().is_ok_and(|set| !set.is_empty())
+}
+
 fn detect_file_keybindings(
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -916,47 +924,55 @@ const PIPELINES_IDLE_FRAMES: u32 = 10;
 #[derive(Resource, Clone, Default)]
 struct PendingPipelines(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-/// Report what meshes and images hold to [`renzora_diagnostics_api::load_timeline::AssetMemory`],
-/// twice a second.
+/// What meshes and images hold, for [`renzora_diagnostics_api::load_timeline::AssetMemory`].
+/// A world probe: measured only when the memory report is read.
 ///
 /// A mesh or image Bevy only needs on the GPU has its CPU copy dropped after
 /// upload; the rest keep both. Those CPU copies are what the editor itself
 /// holds, so they are counted separately from the ones held only on the GPU,
 /// and the images' GPU size is estimated from their format beside them.
-fn measure_asset_memory(
-    meshes: Res<Assets<Mesh>>,
-    images: Res<Assets<Image>>,
-    asset_server: Res<AssetServer>,
-    font_atlases: Option<Res<bevy::text::FontAtlasSet>>,
-    text_nodes: Query<(Entity, &ComputedNode, &bevy::ui::ComputedUiRenderTargetInfo), With<bevy::ui::widget::Text>>,
-    ancestors: Query<(Option<&ChildOf>, Option<&Name>, Has<Node>)>,
-    layouts: Query<(Entity, &bevy::text::TextLayoutInfo, Option<&bevy::ui::ComputedUiRenderTargetInfo>)>,
-    memory: Option<ResMut<renzora_diagnostics_api::load_timeline::AssetMemory>>,
-    mut frames: Local<u32>,
-) {
+fn asset_memory_rows(world: &World) -> Vec<renzora_diagnostics_api::load_timeline::AssetMemoryRow> {
     use renzora_diagnostics_api::load_timeline::AssetMemoryRow;
-    *frames = frames.wrapping_add(1);
-    let Some(mut memory) = memory.filter(|_| *frames % 30 == 1) else {
-        return;
+    let mut rows = Vec::new();
+    let (Some(meshes), Some(images), Some(asset_server)) = (
+        world.get_resource::<Assets<Mesh>>(),
+        world.get_resource::<Assets<Image>>(),
+        world.get_resource::<AssetServer>(),
+    ) else {
+        return rows;
     };
+    let font_atlases = world.get_resource::<bevy::text::FontAtlasSet>();
+    // Built here rather than kept: this runs only when someone reads the
+    // report. `None` when a component has never been registered (no UI).
+    let text_nodes = world.try_query_filtered::<
+        (Entity, &ComputedNode, &bevy::ui::ComputedUiRenderTargetInfo),
+        With<bevy::ui::widget::Text>,
+    >();
+    let ancestors = world.try_query::<(Option<&ChildOf>, Option<&Name>, Has<Node>)>();
+    let layouts =
+        world.try_query::<(Entity, &bevy::text::TextLayoutInfo, Option<&bevy::ui::ComputedUiRenderTargetInfo>)>();
 
     // Text keeps every glyph it has drawn in atlases, one set per font, size
     // and smoothing, each with a CPU copy so glyphs can be added later. They
     // are images made at runtime like any other, so without naming them they
     // read as a mystery among the render targets.
     let atlas_ids: std::collections::HashSet<AssetId<Image>> = font_atlases
-        .as_deref()
         .map(|set| set.values().flatten().map(|atlas| atlas.texture.id()).collect())
         .unwrap_or_default();
-    let atlas_keys = font_atlases.as_deref().map_or(0, |set| set.len());
+    let atlas_keys = font_atlases.map_or(0, |set| set.len());
     // What the atlas sets differ in. Thousands of sets once grew without end
     // (a UI scale of 125% crashed the editor out of GPU memory), and a count
     // alone could not say whether it was new sizes or the same sizes for new
     // fonts or variations; this says which.
-    let mut atlas_spread = font_atlases.as_deref().map(|set| atlas_key_spread(set.keys())).unwrap_or_default();
-    atlas_spread.push_str(&stale_text_nodes(&text_nodes, &ancestors));
-    if let Some(set) = font_atlases.as_deref() {
-        atlas_spread.push_str(&atlas_holders(set, &layouts, &ancestors));
+    let mut atlas_spread = font_atlases.map(|set| atlas_key_spread(set.keys())).unwrap_or_default();
+    if let Some(ancestors) = &ancestors {
+        let ancestors = ancestors.query_manual(world);
+        if let Some(text_nodes) = &text_nodes {
+            atlas_spread.push_str(&stale_text_nodes(&text_nodes.query_manual(world), &ancestors));
+        }
+        if let (Some(set), Some(layouts)) = (font_atlases, &layouts) {
+            atlas_spread.push_str(&atlas_holders(set, &layouts.query_manual(world), &ancestors));
+        }
     }
 
     let (mut cpu_meshes, mut cpu_mesh_bytes, mut gpu_only_meshes) = (0, 0u64, 0);
@@ -969,7 +985,7 @@ fn measure_asset_memory(
             None => gpu_only_meshes += 1,
         }
     }
-    memory.set(AssetMemoryRow {
+    rows.push(AssetMemoryRow {
         kind: "meshes (CPU copies)",
         count: cpu_meshes,
         bytes: cpu_mesh_bytes,
@@ -1075,7 +1091,7 @@ fn measure_asset_memory(
         .take(10)
         .map(|(what, (count, bytes))| format!("{} {what} x{count}", megabytes(*bytes)))
         .collect();
-    memory.set(AssetMemoryRow {
+    rows.push(AssetMemoryRow {
         kind: "images (CPU copies)",
         count: cpu_images,
         bytes: cpu_image_bytes,
@@ -1089,7 +1105,7 @@ fn measure_asset_memory(
             named.join(", ")
         ),
     });
-    memory.set(AssetMemoryRow {
+    rows.push(AssetMemoryRow {
         kind: "images (on the GPU)",
         count: cpu_images + gpu_only_images,
         bytes: gpu_bytes,
@@ -1108,42 +1124,37 @@ fn measure_asset_memory(
             )
         },
     });
+    rows
 }
 
-/// Report the material assets alive, and how many of them no mesh uses, to
-/// the memory breakdown twice a second.
+/// The material assets alive, and how many of them no mesh uses, for the
+/// memory breakdown. A world probe, like [`asset_memory_rows`].
 ///
 /// A material holds its textures, so a scene's textures outliving the scene
 /// come down to one question: is a material still holding them, and is that
 /// material one the resolver's cache knows about. This row answers both
 /// without a debugger: the count of materials no entity draws with, the
 /// texture folders those materials point into, and the cache's own counts.
-#[allow(clippy::too_many_arguments)]
-fn measure_material_memory(
-    std_mats: Res<Assets<StandardMaterial>>,
-    graph_mats: Option<Res<Assets<GraphMaterial>>>,
-    asset_server: Res<AssetServer>,
-    cache_counts: Option<Res<renzora_diagnostics_api::diagnostics::MaterialCacheCounts>>,
-    std_users: Query<&MeshMaterial3d<StandardMaterial>>,
-    graph_users: Query<&MeshMaterial3d<GraphMaterial>>,
-    images: Res<Assets<Image>>,
-    gltf_mats: Option<Res<Assets<bevy::gltf::GltfMaterial>>>,
-    memory: Option<ResMut<renzora_diagnostics_api::load_timeline::AssetMemory>>,
-    mut frames: Local<u32>,
-) {
-    *frames = frames.wrapping_add(1);
-    let Some(mut memory) = memory.filter(|_| *frames % 30 == 1) else {
-        return;
+fn material_memory_rows(world: &World) -> Vec<renzora_diagnostics_api::load_timeline::AssetMemoryRow> {
+    let (Some(std_mats), Some(images), Some(asset_server)) = (
+        world.get_resource::<Assets<StandardMaterial>>(),
+        world.get_resource::<Assets<Image>>(),
+        world.get_resource::<AssetServer>(),
+    ) else {
+        return Vec::new();
     };
-    memory.set(unreferenced_file_images(
-        &images,
-        &asset_server,
-        &std_mats,
-        graph_mats.as_deref(),
-        gltf_mats.as_deref(),
-    ));
-    let used_std: std::collections::HashSet<AssetId<StandardMaterial>> = std_users.iter().map(|m| m.0.id()).collect();
-    let used_graph: std::collections::HashSet<AssetId<GraphMaterial>> = graph_users.iter().map(|m| m.0.id()).collect();
+    let graph_mats = world.get_resource::<Assets<GraphMaterial>>();
+    let gltf_mats = world.get_resource::<Assets<bevy::gltf::GltfMaterial>>();
+    let cache_counts = world.get_resource::<renzora_diagnostics_api::diagnostics::MaterialCacheCounts>();
+    let mut rows = vec![unreferenced_file_images(images, asset_server, std_mats, graph_mats, gltf_mats)];
+    let used_std: std::collections::HashSet<AssetId<StandardMaterial>> = world
+        .try_query::<&MeshMaterial3d<StandardMaterial>>()
+        .map(|q| q.iter_manual(world).map(|m| m.0.id()).collect())
+        .unwrap_or_default();
+    let used_graph: std::collections::HashSet<AssetId<GraphMaterial>> = world
+        .try_query::<&MeshMaterial3d<GraphMaterial>>()
+        .map(|q| q.iter_manual(world).map(|m| m.0.id()).collect())
+        .unwrap_or_default();
 
     // Unused materials by the folder of the first file texture they sample.
     let mut unused_by_folder: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -1167,7 +1178,7 @@ fn measure_material_memory(
         }
     }
     let (mut graph_total, mut unused_graph) = (0, 0);
-    if let Some(graph_mats) = graph_mats.as_deref() {
+    if let Some(graph_mats) = graph_mats {
         for (id, mat) in graph_mats.iter() {
             graph_total += 1;
             if !used_graph.contains(&id) {
@@ -1180,11 +1191,11 @@ fn measure_material_memory(
     let mut folders: Vec<(String, usize)> = unused_by_folder.into_iter().collect();
     folders.sort_unstable_by_key(|(_, n)| std::cmp::Reverse(*n));
     let folders: Vec<String> = folders.iter().take(6).map(|(f, n)| format!("{f} x{n}")).collect();
-    let cache = cache_counts.as_deref().map_or_else(
+    let cache = cache_counts.map_or_else(
         || "no material cache".to_string(),
         |c| format!("the material cache holds {} standard, {} graph", c.standard, c.graph),
     );
-    memory.set(renzora_diagnostics_api::load_timeline::AssetMemoryRow {
+    rows.push(renzora_diagnostics_api::load_timeline::AssetMemoryRow {
         kind: "materials",
         count: std_mats.len() + graph_total,
         bytes: 0,
@@ -1196,6 +1207,7 @@ fn measure_material_memory(
             folders.join(", ")
         ),
     });
+    rows
 }
 
 /// The images loaded from files that no material asset references, by folder,
@@ -1283,35 +1295,57 @@ fn unreferenced_file_images(
     }
 }
 
-/// Report what the GPU allocator holds to the memory breakdown, every two
-/// seconds: what is allocated, what is reserved in memory blocks behind it,
-/// and the labels holding the most.
+/// Run condition for [`install_memory_probes`]: a probe it installs is still
+/// missing.
+fn memory_probes_missing(memory: Option<Res<renzora_diagnostics_api::load_timeline::AssetMemory>>) -> bool {
+    memory.is_some_and(|m| !m.has_probe("asset memory") || !m.has_probe(GPU_ALLOCATIONS))
+}
+
+/// Give the memory breakdown its probes: [`asset_memory_rows`] and
+/// [`material_memory_rows`] at once, and once the render device exists, a row
+/// for what the GPU allocator holds: what is allocated, what is reserved in
+/// memory blocks behind it, and the labels holding the most.
 ///
-/// This is the one figure the editor's own rows cannot estimate. Buffers,
+/// The allocator row is the one figure the editor's own rows cannot estimate. Buffers,
 /// render targets, acceleration structures and upload staging all come from
 /// these blocks, and on Windows the blocks in system memory count toward the
 /// process's committed memory, which is where most of a project load's
 /// growth was showing up with nothing in the asset rows to explain it. Not
 /// every backend can report; then the row says so.
-fn measure_gpu_allocations(
+///
+/// All are probes, measured only when the breakdown is read: the allocator
+/// report costs about 30 ms with a large scene loaded and holds the
+/// allocator's lock throughout, and the asset walks 2 to 3 ms. See
+/// `AssetMemory::set_probe`.
+fn install_memory_probes(
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     memory: Option<ResMut<renzora_diagnostics_api::load_timeline::AssetMemory>>,
-    mut frames: Local<u32>,
 ) {
-    use renzora_diagnostics_api::load_timeline::AssetMemoryRow;
-    *frames = frames.wrapping_add(1);
-    let (Some(device), Some(mut memory)) = (device, memory.filter(|_| *frames % 120 == 2)) else {
+    let Some(mut memory) = memory else { return };
+    if !memory.has_probe("asset memory") {
+        memory.set_world_probe("asset memory", Box::new(asset_memory_rows));
+        memory.set_world_probe("material memory", Box::new(material_memory_rows));
+    }
+    let Some(device) = device else { return };
+    if memory.has_probe(GPU_ALLOCATIONS) {
         return;
-    };
+    }
+    let device = device.clone();
+    memory.set_probe(GPU_ALLOCATIONS, Box::new(move || gpu_allocations_row(&device)));
+}
+
+const GPU_ALLOCATIONS: &str = "GPU allocations";
+
+fn gpu_allocations_row(device: &bevy::render::renderer::RenderDevice) -> renzora_diagnostics_api::load_timeline::AssetMemoryRow {
+    use renzora_diagnostics_api::load_timeline::AssetMemoryRow;
     let Some(report) = device.wgpu_device().generate_allocator_report() else {
-        memory.set(AssetMemoryRow {
-            kind: "GPU allocations",
+        return AssetMemoryRow {
+            kind: GPU_ALLOCATIONS,
             count: 0,
             bytes: 0,
             in_process: false,
             note: "this graphics backend gives no allocation report".to_string(),
-        });
-        return;
+        };
     };
     let mut by_label: std::collections::HashMap<&str, (usize, u64)> = std::collections::HashMap::new();
     for allocation in &report.allocations {
@@ -1327,8 +1361,8 @@ fn measure_gpu_allocations(
         .take(12)
         .map(|(label, (count, bytes))| format!("{} {label} x{count}", megabytes(*bytes)))
         .collect();
-    memory.set(AssetMemoryRow {
-        kind: "GPU allocations",
+    AssetMemoryRow {
+        kind: GPU_ALLOCATIONS,
         count: report.allocations.len(),
         bytes: report.total_allocated_bytes,
         in_process: false,
@@ -1338,7 +1372,7 @@ fn measure_gpu_allocations(
             report.blocks.len(),
             largest.join(", ")
         ),
-    });
+    }
 }
 
 /// Give the load timeline a way to read the GPU allocator's totals, once the
@@ -1442,6 +1476,11 @@ fn count_pending_pipelines(
     pending.0.store(count, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Run condition for [`track_load_timeline`]: a timeline is running.
+fn load_timeline_running(timeline: Option<Res<renzora_diagnostics_api::load_timeline::LoadTimeline>>) -> bool {
+    timeline.is_some_and(|t| t.is_running())
+}
+
 /// Follow a project load past the splash and into the editor, where textures
 /// keep arriving after the loading screen has gone, and close the timeline
 /// once everything has settled. See [`renzora_diagnostics_api::load_timeline`].
@@ -1460,7 +1499,7 @@ fn track_load_timeline(
     unresolved: Query<(), (With<renzora_material_api::MaterialRef>, Without<renzora_material_api::MaterialResolved>)>,
     resolved: Query<(), With<renzora_material_api::MaterialResolved>>,
     pending_pipelines: Option<Res<PendingPipelines>>,
-    asset_memory: Option<Res<renzora_diagnostics_api::load_timeline::AssetMemory>>,
+    mut ending: ResMut<LoadEnding>,
     mut tracker: Local<TimelineTracker>,
 ) {
     let Some(mut timeline) = timeline else { return };
@@ -1534,10 +1573,7 @@ fn track_load_timeline(
             tracker.quiet_frames = 0;
         }
         if tracker.quiet_frames >= LOAD_QUIET_FRAMES {
-            if let Some(memory) = &asset_memory {
-                timeline.set_appendix(memory.report());
-            }
-            timeline.finish();
+            ending.0 = Some(None);
         }
     } else if timeline.running_for().is_some_and(|t| t >= LOAD_GIVE_UP) {
         let mut missing: Vec<String> = required
@@ -1555,10 +1591,36 @@ fn track_load_timeline(
         if let Some(text) = missing.iter_mut().find(|s| *s == "shaders compiled") {
             *text = format!("shaders ({pipelines} pipeline(s) still compiling)");
         }
-        if let Some(memory) = &asset_memory {
-            timeline.set_appendix(memory.report());
-        }
-        timeline.give_up(missing.join(", "));
+        ending.0 = Some(Some(missing.join(", ")));
+    }
+}
+
+/// How the load [`track_load_timeline`] watches should end, for
+/// [`end_load_timeline`]: `Some(None)` finished, `Some(Some(what))` given up
+/// still waiting on `what`.
+#[derive(Resource, Default)]
+struct LoadEnding(Option<Option<String>>);
+
+/// End the load [`track_load_timeline`] decided is over, with the memory
+/// report attached. Exclusive because the report's asset rows are measured
+/// from the world when read (`AssetMemory::report_in`); doing both here, in
+/// one step, means nothing can read a finished load without its report.
+fn end_load_timeline(world: &mut World) {
+    let Some(end) = world.get_resource_mut::<LoadEnding>().and_then(|mut e| e.0.take()) else {
+        return;
+    };
+    let appendix = world
+        .get_resource::<renzora_diagnostics_api::load_timeline::AssetMemory>()
+        .map(|memory| memory.report_in(world));
+    let Some(mut timeline) = world.get_resource_mut::<renzora_diagnostics_api::load_timeline::LoadTimeline>() else {
+        return;
+    };
+    if let Some(appendix) = appendix {
+        timeline.set_appendix(appendix);
+    }
+    match end {
+        None => timeline.finish(),
+        Some(waiting_on) => timeline.give_up(waiting_on),
     }
 }
 
@@ -2128,6 +2190,21 @@ const OVERLAY_DELAY_FRAMES: u32 = 10;
 /// phases doesn't dismiss it prematurely.
 const OVERLAY_HOLD_DOWN_FRAMES: u32 = 6;
 
+/// Run condition for [`tick_editor_load_progress`]: an overlay up or building
+/// up, or an unfinished model instance that could start one. With none of
+/// them its only effect is counting idle frames, which matter only while the
+/// overlay is up and are reset when work appears.
+#[allow(clippy::type_complexity)]
+fn editor_load_may_progress(
+    progress: Res<EditorLoadProgress>,
+    instances: Query<
+        (),
+        (With<MeshInstanceData>, Without<ImportedRoot>, Without<renzora_scene_api::StreamedContent>),
+    >,
+) -> bool {
+    progress.active || progress.pending_frames != 0 || !instances.is_empty()
+}
+
 /// Tick the in-editor loading overlay. Mirrors `tick_scene_load_progress`
 /// for the splash but auto-detects work instead of being kicked off by an
 /// `OnEnter` system, and uses hysteresis to skip the overlay for warm
@@ -2590,7 +2667,8 @@ impl Plugin for ScenePlugin {
             priority: 80,
             dynamic_icon_fn: None,
         });
-        app.register_inspector(scene_instance_entry());
+        app.register_inspector(scene_instance_entry())
+            .inspector_reads::<renzora_scene_api::SceneInstance>("scene_instance");
         world_partition::register(app);
         mesh_source::register(app);
         load_zone::register(app);
@@ -2604,15 +2682,29 @@ impl Plugin for ScenePlugin {
             .insert_resource(pending_pipelines)
             .init_resource::<renzora_diagnostics_api::load_timeline::LoadTimeline>()
             .init_resource::<renzora_diagnostics_api::load_timeline::AssetMemory>()
+            .init_resource::<LoadEnding>()
             .add_systems(
                 Update,
                 (
-                    track_load_timeline,
-                    track_model_asset_events,
-                    measure_asset_memory,
-                    measure_material_memory,
-                    measure_gpu_allocations,
-                    install_gpu_probe,
+                    (
+                        track_load_timeline.run_if(load_timeline_running),
+                        // Exclusive, so a sync point on every frame it starts;
+                        // its only input is the ending the tracker decided on.
+                        end_load_timeline.run_if(|ending: Res<LoadEnding>| ending.0.is_some()),
+                    )
+                        .chain(),
+                    // Gated on its own two message types, eagerly so both
+                    // condition cursors advance: it runs on every frame either
+                    // has something, so neither reader is left holding stale ones.
+                    track_model_asset_events.run_if(
+                        on_message::<AssetEvent<bevy::gltf::Gltf>>
+                            .or_eager(on_message::<AssetEvent<bevy::world_serialization::WorldAsset>>),
+                    ),
+                    // Each installs once and then only checks it already has.
+                    install_memory_probes.run_if(memory_probes_missing),
+                    install_gpu_probe.run_if(|timeline: Option<Res<renzora_diagnostics_api::load_timeline::LoadTimeline>>| {
+                        timeline.is_some_and(|t| !t.has_gpu_probe())
+                    }),
                 ),
             )
             .init_resource::<SceneLoadProgress>()
@@ -2648,12 +2740,19 @@ impl Plugin for ScenePlugin {
             .add_systems(
                 Update,
                 (
-                    hot_reload::collect_scene_changes,
+                    // Its only input is this message; `and_then` so the
+                    // condition reads nothing while the chain's own state gate
+                    // is shut and the system cannot.
+                    hot_reload::collect_scene_changes.run_if(
+                        in_state(SplashState::Editor)
+                            .and_then(on_message::<renzora_project_api::project_files::ProjectFileChanged>),
+                    ),
                     hot_reload::apply_scene_reloads.run_if(hot_reload::reloads_pending),
                     // After the reload, so a conflict raised this frame gets its
                     // prompt on the same frame rather than the next.
-                    conflict_prompt::conflict_prompt_buttons,
-                    conflict_prompt::spawn_conflict_prompt,
+                    conflict_prompt::conflict_prompt_buttons
+                        .run_if(any_with_component::<conflict_prompt::ConflictPromptRoot>),
+                    conflict_prompt::spawn_conflict_prompt.run_if(conflict_prompt::conflict_waiting),
                 )
                     .chain()
                     .run_if(in_state(SplashState::Editor)),
@@ -2727,23 +2826,31 @@ impl Plugin for ScenePlugin {
             .add_systems(
                 Update,
                 (
-                    (scene_io::rehydrate_meshes, scene_io::apply_edited_meshes).chain(),
-                    scene_io::rehydrate_cameras,
-                    scene_io::rehydrate_suns,
-                    scene_io::rehydrate_lights,
-                    scene_io::rehydrate_visibility,
-                    scene_io::rehydrate_mesh_instances,
-                    scene_io::finish_mesh_instance_rehydrate,
-                    tab_asset_cache::cache_added_mesh_instances,
-                    tick_editor_load_progress,
-                    detect_file_keybindings,
+                    // Each rehydrate only fixes up the entities its gate finds
+                    // (the `Added` ones included), as in the game's own
+                    // registration in `renzora_engine`.
+                    (
+                        scene_io::rehydrate_meshes.run_if(scene_io::meshes_need_rehydrate),
+                        scene_io::apply_edited_meshes.run_if(scene_io::edited_meshes_pending),
+                    )
+                        .chain(),
+                    scene_io::rehydrate_cameras.run_if(scene_io::cameras_need_rehydrate),
+                    scene_io::rehydrate_suns.run_if(scene_io::suns_present),
+                    scene_io::rehydrate_lights.run_if(scene_io::lights_need_rehydrate),
+                    scene_io::rehydrate_visibility.run_if(scene_io::visibility_needs_rehydrate),
+                    scene_io::rehydrate_mesh_instances.run_if(any_with_component::<MeshInstanceData>),
+                    scene_io::finish_mesh_instance_rehydrate
+                        .run_if(any_with_component::<scene_io::PendingMeshInstanceRehydrate>),
+                    tab_asset_cache::cache_added_mesh_instances.run_if(any_with_component::<MeshInstanceData>),
+                    tick_editor_load_progress.run_if(editor_load_may_progress),
+                    detect_file_keybindings.run_if(file_shortcut_may_fire),
                     // The six file actions are exclusive, so each is a sync
                     // point for the whole schedule even on the frames (nearly
                     // all of them) its request is absent. Each opens by taking
                     // its request resource, so that resource is its condition.
                     save_scene_system.run_if(resource_exists::<SaveSceneRequested>),
                     save_as_scene_system.run_if(resource_exists::<SaveAsSceneRequested>),
-                    thumbnail::capture_scene_thumbnail,
+                    thumbnail::capture_scene_thumbnail.run_if(resource_exists::<PendingSceneThumbnail>),
                     new_scene_system.run_if(resource_exists::<NewSceneRequested>),
                     open_scene_system.run_if(resource_exists::<OpenSceneRequested>),
                     open_scene_path_system.run_if(resource_exists::<OpenScenePathRequested>),

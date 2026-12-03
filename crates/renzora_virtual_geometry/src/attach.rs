@@ -368,25 +368,62 @@ const NOT_IN_FILE: &str = "the .rvg has no entry for them (points, lines or morp
 const MATERIAL_UNSUPPORTED: &str = "their material cannot be drawn as virtual geometry \
     (transmissive, alpha to coverage, a particle graph, or a plugin material type not registered for it)";
 
+/// What [`detach`] reads off each converted mesh.
+type DetachData = (
+    Entity,
+    &'static VirtualGeometry,
+    Option<&'static Mesh3d>,
+    Option<&'static VgMaterial>,
+    Has<MeshMorphWeights>,
+    Has<VisibilityRange>,
+);
+
+/// Converted meshes where something [`detach`] checks may have moved since
+/// its last run.
+type DetachTouched = (
+    With<VirtualGeometry>,
+    Or<(
+        Added<VirtualGeometry>,
+        Changed<Mesh3d>,
+        Changed<VgMaterial>,
+        Added<MeshMorphWeights>,
+        Added<VisibilityRange>,
+    )>,
+);
+
 /// Hand meshes back to ordinary rendering when they stop qualifying: the
 /// mesh or material changed under them, the model was opted out, or virtual
 /// geometry was switched off.
-#[allow(clippy::type_complexity)]
+///
+/// Only the meshes something touched are looked at. Checking every converted
+/// mesh every frame, each with a walk up its ancestors for an opt-out, cost
+/// 0.2 ms of main thread a frame on the Bistro (thousands of meshes) to find
+/// nothing. The checks that can change without touching the mesh itself (the
+/// setting, an opt-out added on an ancestor, a reparent under one) run the
+/// full pass instead.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn detach(
     mut commands: Commands,
     settings: Res<VirtualGeometrySettings>,
-    converted: Query<(
-        Entity,
-        &VirtualGeometry,
-        Option<&Mesh3d>,
-        Option<&VgMaterial>,
-        Has<MeshMorphWeights>,
-        Has<VisibilityRange>,
-    )>,
+    converted: Query<DetachData>,
+    touched: Query<Entity, DetachTouched>,
+    mut lost_mesh: RemovedComponents<Mesh3d>,
     opted_out: Query<(), With<StandardGeometry>>,
+    newly_opted_out: Query<(), Added<StandardGeometry>>,
+    reparented: Query<(), Changed<ChildOf>>,
     parents: Query<&ChildOf>,
 ) {
-    for (entity, vg, mesh, material, morphed, lod_band) in &converted {
+    // Drained every frame, so a removal never waits for a later run.
+    let lost: Vec<Entity> = lost_mesh.read().collect();
+    let full = settings.is_changed() || !newly_opted_out.is_empty() || !reparented.is_empty();
+    let candidates: Vec<Entity> = if full {
+        converted.iter().map(|(entity, ..)| entity).collect()
+    } else {
+        touched.iter().chain(lost).collect()
+    };
+    // An entity that lost its `Mesh3d` without ever being converted, or that
+    // has since been despawned, is not in `converted`: skipped.
+    for (entity, vg, mesh, material, morphed, lod_band) in converted.iter_many(candidates).flatten() {
         let still = settings.enabled
             && !morphed
             && !lod_band
@@ -515,6 +552,16 @@ pub(crate) struct FullDetail {
 #[derive(Resource, Default)]
 pub(crate) struct FullDetailMeshes(HashMap<(AssetId<RvgFile>, u32), Handle<Mesh>>);
 
+/// The mesh this entity had when [`full_detail`] found it is not part of an
+/// `.rvg` model, so the next frames skip it without asking again.
+///
+/// Asking is a path lookup in the asset server per mesh, and nearly every
+/// mesh in a scene (terrain chunks, primitives, `.glb` models) is not from an
+/// `.rvg`: a 6,000-entity terrain scene spent about 0.5 ms a frame finding
+/// that out again. Keyed to the mesh, so a swapped `Mesh3d` is looked at anew.
+#[derive(Component)]
+pub(crate) struct NotRvgMesh(AssetId<Mesh>);
+
 /// Draw the full detail of every `.rvg` model mesh virtual geometry will not.
 ///
 /// Virtual geometry has decided not to draw a mesh when it is switched off or
@@ -533,7 +580,13 @@ pub(crate) fn full_detail(
     mut built: ResMut<FullDetailMeshes>,
     components: &bevy::ecs::component::Components,
     candidates: Query<
-        (Entity, &Mesh3d, Has<Checked>, &bevy::ecs::archetype::Archetype),
+        (
+            Entity,
+            &Mesh3d,
+            Has<Checked>,
+            Option<&NotRvgMesh>,
+            &bevy::ecs::archetype::Archetype,
+        ),
         (Without<VirtualGeometry>, Without<FullDetail>),
     >,
 ) {
@@ -545,17 +598,22 @@ pub(crate) fn full_detail(
         .as_ref()
         .map(|t| t.1.iter().filter_map(|&type_id| components.get_id(type_id)).collect())
         .unwrap_or_default();
-    for (entity, mesh, checked, archetype) in &candidates {
-        let Some((model, mesh_index, primitive_index)) =
-            asset_server.get_path(mesh.id()).as_ref().and_then(primitive_of)
-        else {
-            continue;
-        };
-        // Only a model stored as `.rvg` has a proxy for a mesh; a `.glb`
-        // beside an `.rvg` holds its own full detail.
-        if !is_rvg_model(&model) {
+    for (entity, mesh, checked, not_rvg, archetype) in &candidates {
+        if not_rvg.is_some_and(|n| n.0 == mesh.id()) {
             continue;
         }
+        // Only a model stored as `.rvg` has a proxy for a mesh; a `.glb`
+        // beside an `.rvg` holds its own full detail. A mesh's path is fixed
+        // when its handle is made, so a mesh that is not from one never will be.
+        let Some((model, mesh_index, primitive_index)) = asset_server
+            .get_path(mesh.id())
+            .as_ref()
+            .and_then(primitive_of)
+            .filter(|(model, _, _)| is_rvg_model(model))
+        else {
+            commands.entity(entity).try_insert(NotRvgMesh(mesh.id()));
+            continue;
+        };
         let registered = registered.iter().any(|&id| archetype.contains(id));
         let declined = active.is_none() || !settings.enabled || checked || !registered;
         if !declined {
@@ -815,6 +873,61 @@ mod tests {
         world.run_system_once(traced_geometry).unwrap();
         world.flush();
         assert!(world.get::<TracedGeometry>(entity).is_none());
+    }
+
+    /// `detach` looks only at what changed, so each way a mesh can stop
+    /// qualifying has to reach it: an opt-out added to an ancestor, the mesh
+    /// swapped, the mesh taken off, and the setting switched off. Run as a
+    /// real system in a schedule, so its change ticks carry over between
+    /// frames as they do in the editor.
+    #[test]
+    fn detach_hears_every_way_a_mesh_stops_qualifying() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<VirtualGeometrySettings>()
+            .add_systems(Update, detach);
+        let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        let other = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Sphere::default()));
+        let converted = |app: &mut App, parent: Option<Entity>| {
+            let mut entity = app.world_mut().spawn((
+                Mesh3d(source.clone()),
+                VirtualGeometry { file: Handle::default(), mesh: 0, source: source.id() },
+            ));
+            if let Some(parent) = parent {
+                entity.insert(ChildOf(parent));
+            }
+            entity.id()
+        };
+        let is_vg = |app: &App, e: Entity| app.world().get::<VirtualGeometry>(e).is_some();
+
+        let root = app.world_mut().spawn_empty().id();
+        let under_root = converted(&mut app, Some(root));
+        let swapped = converted(&mut app, None);
+        let stripped = converted(&mut app, None);
+        let last = converted(&mut app, None);
+        for _ in 0..3 {
+            app.update();
+        }
+        for e in [under_root, swapped, stripped, last] {
+            assert!(is_vg(&app, e), "a qualifying mesh was handed back");
+        }
+
+        app.world_mut().entity_mut(root).insert(StandardGeometry);
+        app.update();
+        assert!(!is_vg(&app, under_root), "an opt-out on its parent was missed");
+
+        app.world_mut().entity_mut(swapped).insert(Mesh3d(other.clone()));
+        app.update();
+        assert!(!is_vg(&app, swapped), "a swapped mesh was missed");
+
+        app.world_mut().entity_mut(stripped).remove::<Mesh3d>();
+        app.update();
+        assert!(!is_vg(&app, stripped), "a removed mesh was missed");
+
+        assert!(is_vg(&app, last), "an untouched mesh was handed back");
+        app.world_mut().resource_mut::<VirtualGeometrySettings>().enabled = false;
+        app.update();
+        assert!(!is_vg(&app, last), "switching virtual geometry off was missed");
     }
 
     #[test]

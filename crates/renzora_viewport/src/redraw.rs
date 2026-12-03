@@ -113,6 +113,10 @@ pub struct ViewportRedraw {
     /// which renders in Realtime without asking this gate and so has to be
     /// told separately.
     paused: bool,
+    /// Realtime was on this frame. The scene cameras then render without
+    /// asking this gate, and [`Self::should_render_overlay`] answers from the
+    /// overlay's own changes alone.
+    realtime: bool,
 }
 
 impl Default for ViewportRedraw {
@@ -124,6 +128,7 @@ impl Default for ViewportRedraw {
             last_reason: String::new(),
             overlay_frames_left: SETTLE_FRAMES,
             paused: false,
+            realtime: false,
         }
     }
 }
@@ -142,8 +147,13 @@ impl ViewportRedraw {
 
     /// Whether the overlay cameras should render this frame: whenever the
     /// scene does, so the two images always show the same view, and on their
-    /// own after an overlay-only change.
+    /// own after an overlay-only change. In Realtime, only after a change
+    /// (see `detect_viewport_changes`): the scene renders every frame there
+    /// whether or not anything moved, and the overlay need not follow it.
     pub fn should_render_overlay(&self) -> bool {
+        if self.realtime {
+            return self.overlay_frames_left > 0;
+        }
         self.should_render() || self.overlay_frames_left > 0
     }
 }
@@ -153,6 +163,7 @@ impl ViewportRedraw {
 pub(crate) struct DetectState {
     scene: Option<QueryState<EntityRef<'static>, SceneFilter>>,
     cameras: Option<QueryState<EntityRef<'static>, CameraFilter>>,
+    primary: Option<QueryState<Option<&'static RenderLayers>, PrimaryFilter>>,
     /// Entity and archetype signature of the scene, so spawns, despawns and
     /// component removals count, which change ticks cannot see.
     signature: u64,
@@ -182,6 +193,8 @@ type SceneFilter = (
 );
 
 type CameraFilter = Or<(With<ViewportCamera>, With<ViewportCamera2d>)>;
+
+type PrimaryFilter = With<renzora_scene_api::PrimaryViewportCamera>;
 
 /// Components Bevy (or the editor) writes every frame whether or not anything
 /// changed. A missing entry here does no harm beyond the viewport never
@@ -261,9 +274,7 @@ pub(crate) fn detect_viewport_changes(world: &mut World, mut state: Local<Detect
     let resumed = std::mem::take(&mut state.paused_for_game);
 
     let mut overlay_changed = false;
-    let reason = if realtime {
-        None
-    } else if resumed {
+    let reason = if resumed {
         Some("the viewport resumed".to_string())
     } else if playing {
         Some("play mode".to_string())
@@ -287,7 +298,19 @@ pub(crate) fn detect_viewport_changes(world: &mut World, mut state: Local<Detect
         overlay_changed = true;
     }
 
+    // In Realtime the scene renders every frame anyway, so a change matters
+    // only to the overlay: anything that could move the scene picture can
+    // move a gizmo drawn for it (a light's lines, a selection box, the
+    // camera itself), so it redraws the overlay too. Without a change the
+    // overlay keeps its last image. It used to render every frame in
+    // Realtime, and an overlay camera is a whole second view to Bevy: its own
+    // clustering, mesh preprocessing and render passes, all on the render
+    // thread, to redraw lines that had not moved.
+    if realtime && reason.is_some() {
+        overlay_changed = true;
+    }
     let mut redraw = world.resource_mut::<ViewportRedraw>();
+    redraw.realtime = realtime;
     redraw.overlay_frames_left = if overlay_changed {
         OVERLAY_SETTLE_FRAMES
     } else {
@@ -373,6 +396,11 @@ fn find_change(
     let changed = |ticks: Option<bevy::ecs::change_detection::ComponentTicks>| {
         ticks.is_some_and(|t| t.is_changed(last_run, this_run))
     };
+    // A span per stage, so the profiler says which part of this scan the time
+    // goes to. Without them the scan was first optimised in the wrong place:
+    // much of the cost turned out to be a query rebuilt every frame (see
+    // `primary`).
+    let inputs_span = info_span!("viewport_scan_inputs").entered();
 
     // Input over a viewport. Read every cursor every frame so a stale backlog
     // never wakes it later. Plain movement is left out: nothing in the scene
@@ -443,6 +471,9 @@ fn find_change(
         return Some("a viewport resized or docked".into());
     }
 
+    drop(inputs_span);
+    let cameras_span = info_span!("viewport_scan_cameras").entered();
+
     // The viewport cameras: only what moves the picture.
     let watched: Vec<ComponentId> = camera_components()
         .iter()
@@ -459,6 +490,9 @@ fn find_change(
         }
     }
 
+    drop(cameras_span);
+    let scene_span = info_span!("viewport_scan_scene").entered();
+
     // The scene. Everything not on the ignore list counts.
     let ignored: Vec<ComponentId> = ignored_components()
         .iter()
@@ -466,11 +500,12 @@ fn find_change(
         .collect();
     // What the primary viewport camera can see, so offscreen rigs (material
     // preview, thumbnails) on their own render layers don't keep it awake.
-    let mut primary_layers = world.query_filtered::<
-        Option<&RenderLayers>,
-        With<renzora_scene_api::PrimaryViewportCamera>,
-    >();
-    let view_layers = primary_layers
+    // The query is kept between frames: building one matches it against
+    // every archetype in the world, the editor UI's included. Built here
+    // every frame, it was about 0.09 ms of this exclusive system's time.
+    let view_layers = state
+        .primary
+        .get_or_insert_with(|| world.query_filtered::<Option<&RenderLayers>, PrimaryFilter>())
         .iter(world)
         .next()
         .flatten()
@@ -487,54 +522,96 @@ fn find_change(
     let scene = state
         .scene
         .get_or_insert_with(|| world.query_filtered::<EntityRef, SceneFilter>());
+    scene.update_archetypes(world);
+    drop(scene_span);
+    let _entities_span = info_span!("viewport_scan_entities").entered();
     let mut signature = 0u64;
     let mut overlay_signature = 0u64;
     // Up to `MAX_NAMED` changes, so the report lists every per-frame writer at
     // once rather than one a session: fixing the first only revealed the next.
     const MAX_NAMED: usize = 5;
     let mut found: Vec<String> = Vec::new();
-    for entity in scene.iter(world) {
-        let layers = entity.get::<RenderLayers>().cloned().unwrap_or_default();
-        if !layers.intersects(&view_layers) {
-            // Not in the scene picture. On an overlay layer it decides the
-            // overlay's redraw instead: a gizmo handle's material swapping as
-            // the cursor reaches it is a change here, and only the overlay
-            // has to show it.
-            if layers.intersects(&overlay_layers) {
-                overlay_signature = overlay_signature.wrapping_add(mix(
-                    entity.id().to_bits(),
-                    entity.archetype().id().index() as u64,
-                ));
-                if !*overlay_changed
-                    && entity.archetype().components().iter().any(|id| {
-                        !ignored.contains(id) && changed(entity.get_change_ticks_by_id(*id))
-                    })
-                {
-                    *overlay_changed = true;
-                }
+    let layers_id = world.components().get_id(TypeId::of::<RenderLayers>());
+    // Archetype by archetype, reading each component's change ticks straight
+    // out of its table column rather than looking every component of every
+    // entity up by id, which cost a storage lookup per component per entity.
+    // This loop is still the bulk of the system (about 0.3 ms a frame over
+    // the Bistro's 5,500 entities, paid every frame in Realtime to decide the
+    // overlay): a scan that sees any change on any component reads every tick.
+    for archetype_id in scene.matched_archetypes() {
+        let archetype = &world.archetypes()[archetype_id];
+        let table = &world.storages().tables[archetype.table_id()];
+        // The components that count, split by where their ticks live. Sparse
+        // set components are rare and keep the per-entity lookup.
+        let mut columns: Vec<(ComponentId, &[std::cell::UnsafeCell<bevy::ecs::change_detection::Tick>])> = Vec::new();
+        let mut sparse: Vec<ComponentId> = Vec::new();
+        for &id in archetype.components() {
+            if ignored.contains(&id) {
+                continue;
             }
-            continue;
+            match table.get_changed_ticks_slice_for(id) {
+                Some(ticks) => columns.push((id, ticks)),
+                None => sparse.push(id),
+            }
         }
-        signature = signature.wrapping_add(mix(
-            entity.id().to_bits(),
-            entity.archetype().id().index() as u64,
-        ));
-        if found.len() >= MAX_NAMED {
-            continue;
-        }
-        let hit = entity.archetype().components().iter().copied().find(|id| {
-            !ignored.contains(id) && changed(entity.get_change_ticks_by_id(*id))
-        });
-        if let Some(id) = hit {
-            let name = entity
-                .get::<Name>()
-                .map_or_else(|| format!("{}", entity.id()), |n| n.to_string());
-            // Which component, so the report names the system to look at.
-            let component = world
-                .components()
-                .get_info(id)
-                .map_or_else(|| "a component".to_string(), |c| c.name().to_string());
-            found.push(format!("{component} on '{name}'"));
+        let has_layers = layers_id.is_some_and(|id| archetype.contains(id));
+        for archetype_entity in archetype.entities() {
+            let entity = archetype_entity.id();
+            let row = archetype_entity.table_row().index();
+            // The first component changed since the last run, if any.
+            let hit = || -> Option<ComponentId> {
+                columns
+                    .iter()
+                    .find(|(_, ticks)| {
+                        // SAFETY: this is an exclusive system holding `&mut
+                        // World`, so no system is writing these ticks, and
+                        // `row` is this entity's row in the archetype's table.
+                        let tick = unsafe { *ticks[row].get() };
+                        tick.is_newer_than(last_run, this_run)
+                    })
+                    .map(|(id, _)| *id)
+                    .or_else(|| {
+                        let entity_ref = world.entity(entity);
+                        sparse
+                            .iter()
+                            .copied()
+                            .find(|id| changed(entity_ref.get_change_ticks_by_id(*id)))
+                    })
+            };
+            let layers = if has_layers {
+                world.get::<RenderLayers>(entity).cloned().unwrap_or_default()
+            } else {
+                RenderLayers::default()
+            };
+            if !layers.intersects(&view_layers) {
+                // Not in the scene picture. On an overlay layer it decides the
+                // overlay's redraw instead: a gizmo handle's material swapping
+                // as the cursor reaches it is a change here, and only the
+                // overlay has to show it.
+                if layers.intersects(&overlay_layers) {
+                    overlay_signature =
+                        overlay_signature.wrapping_add(mix(entity.to_bits(), archetype_id.index() as u64));
+                    if !*overlay_changed && hit().is_some() {
+                        *overlay_changed = true;
+                    }
+                }
+                continue;
+            }
+            signature = signature.wrapping_add(mix(entity.to_bits(), archetype_id.index() as u64));
+            if found.len() >= MAX_NAMED {
+                continue;
+            }
+            if let Some(id) = hit() {
+                let name = world
+                    .get::<Name>(entity)
+                    .map_or_else(|| format!("{entity}"), |n| n.to_string());
+                // Which component, so the report names the system to look at.
+                let component = world
+                    .components()
+                    .get_info(id)
+                    .map_or_else(|| "a component".to_string(), |c| c.name().to_string());
+                found.push(format!("{component} on '{name}'"));
+            }
         }
     }
     if overlay_signature != state.overlay_signature {
@@ -589,5 +666,30 @@ mod tests {
         set_game(&mut app, false);
         app.update();
         assert!(app.world().resource::<ViewportRedraw>().should_render(), "did not wake when the game stopped");
+    }
+
+    /// In Realtime the scene renders every frame, but the overlay settles like
+    /// it does without Realtime, and a change in the scene wakes it again.
+    #[test]
+    fn realtime_overlay_redraws_only_after_a_change() {
+        let mut app = app();
+        app.insert_resource(ViewportSettings {
+            realtime: true,
+            ..default()
+        });
+        let mover = app.world_mut().spawn((Transform::default(), GlobalTransform::default())).id();
+        for _ in 0..SETTLE_FRAMES + OVERLAY_SETTLE_FRAMES + 2 {
+            app.update();
+        }
+        let redraw = app.world().resource::<ViewportRedraw>();
+        assert!(redraw.should_render(), "Realtime stopped rendering the scene");
+        assert!(!redraw.should_render_overlay(), "the overlay kept rendering with nothing changing");
+
+        app.world_mut().get_mut::<Transform>(mover).unwrap().translation.x = 1.0;
+        app.update();
+        assert!(
+            app.world().resource::<ViewportRedraw>().should_render_overlay(),
+            "a moved entity did not redraw the overlay"
+        );
     }
 }

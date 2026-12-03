@@ -31,9 +31,12 @@ impl Plugin for NavMeshEditorPlugin {
     fn build(&self, app: &mut App) {
         info!("[editor] NavMeshEditorPlugin");
 
-        app.register_inspector(inspectors::inspector_entry());
-        app.register_inspector(inspectors::obstacle_inspector_entry());
-        app.register_inspector(inspectors::agent_inspector_entry());
+        app.register_inspector(inspectors::inspector_entry())
+            .inspector_reads::<renzora_navmesh::NavMeshVolume>("nav_mesh_volume");
+        app.register_inspector(inspectors::obstacle_inspector_entry())
+            .inspector_reads::<renzora_navmesh::NavMeshObstacle>("nav_mesh_obstacle");
+        app.register_inspector(inspectors::agent_inspector_entry())
+            .inspector_reads::<renzora_navmesh::NavAgent>("nav_agent");
 
         {
             use renzora_editor_api::{EntityPreset, SpawnRegistry};
@@ -72,8 +75,8 @@ impl Plugin for NavMeshEditorPlugin {
             Update,
             (
                 editor_panel::refresh_panel_mirror,
-                editor_panel::drain_panel_actions,
-                editor_panel::apply_auto_rebuild_setting,
+                editor_panel::drain_panel_actions.run_if(editor_panel::has_pending_actions),
+                editor_panel::apply_auto_rebuild_setting.run_if(editor_panel::auto_rebuild_toggled),
             ),
         );
         // Sync the gizmo override in PreUpdate so the lean `draw_agent_paths`

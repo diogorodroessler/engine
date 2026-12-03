@@ -10,13 +10,11 @@
 //! signature). Ordinary field-value edits — scalars, `Vec3`, colours — do **not**
 //! rebuild; they are reactive via `bind_2way`.
 //!
-//! Two field reads DO feed the signature, so edits to them rebuild the whole
-//! panel, and the distinction is easy to lose:
-//!   * `is_enabled_fn` — 37 of 39 implementations read a component *field*
-//!     (`s.enabled`, `l.active`, …), so flipping any effect's enable switch
-//!     rebuilds every section, not just that one.
-//!   * `DynamicEnum` field options — recomputed and hashed each frame, so an
-//!     edit that grows or shrinks an option list rebuilds too.
+//! What reshapes one section's rows (its enable switch, a `DynamicEnum`'s
+//! options, a `CheckedEnum`'s warnings, a group appearing) is that section's
+//! own signature, checked by `section::reconcile_section_bodies`, which refills
+//! only that body. These used to be in the panel's signature, so flipping any
+//! effect's switch rebuilt every section and jolted the scroll view.
 //!
 //! Layout: component sections with a header (caret · icon · title · enable
 //! toggle · trash) and field rows with a right-aligned label column + boxed
@@ -46,6 +44,7 @@ use renzora_ember::interaction::PASS_THROUGH;
 use renzora_ember::panel::RegisterPanelContent;
 use renzora_ember::reactive::Rx;
 use renzora_ember::widgets::scroll_view;
+use renzora_ember::UiInteractionReactions;
 
 pub(crate) mod assets;
 pub(crate) mod collect;
@@ -124,6 +123,15 @@ pub(crate) struct InspectorRoot;
 /// Marks the (stable, never-rebuilt) component-filter text input.
 #[derive(Component)]
 pub(crate) struct InspectorFilter;
+
+/// Run condition for the inspector's asset drop targets: the left button came
+/// up this frame with an asset being dragged, the first thing each checks.
+pub(crate) fn asset_dropped(
+    mouse: Res<ButtonInput<MouseButton>>,
+    payload: Option<Res<renzora_ui::AssetDragPayload>>,
+) -> bool {
+    payload.is_some() && mouse.just_released(MouseButton::Left)
+}
 
 #[derive(Resource, Default)]
 pub(crate) struct InspectorState {
@@ -340,42 +348,71 @@ pub fn register(app: &mut App) {
     app.add_systems(
         Update,
         (
-            systems::remove_click,
-            systems::add_button_click,
-            systems::field_button_click,
-            systems::reset_click,
-            systems::add_keyframe_click,
-            systems::lock_click,
+            // The `.in_set(UiInteractionReactions)` members do nothing but answer
+            // a press, so an idle frame skips them on one condition check; the
+            // rest track drags, hover or other state every frame.
+            systems::remove_click.in_set(UiInteractionReactions),
+            systems::add_button_click.in_set(UiInteractionReactions),
+            systems::field_button_click.in_set(UiInteractionReactions),
+            systems::reset_click.in_set(UiInteractionReactions),
+            systems::add_keyframe_click.in_set(UiInteractionReactions),
+            systems::lock_click.in_set(UiInteractionReactions),
             // Deliberately unordered against `screen_menu_dismiss`: an ordering
             // edge inserts an `ApplyDeferred` before dismiss, which flushes the
             // menu this system just queued and lets dismiss despawn it on the
             // frame it appeared — that once broke every right-click menu in the
             // editor. Dismiss skips freshly-added menus on its own.
-            crate::entity_header::entity_icon_menu_open,
-            crate::entity_header::entity_visibility_click,
-            assets::asset_drop,
-            assets::asset_clear_click,
-            assets::asset_create_click,
+            crate::entity_header::entity_icon_menu_open.in_set(UiInteractionReactions),
+            crate::entity_header::entity_visibility_click.in_set(UiInteractionReactions),
+            assets::asset_drop.run_if(asset_dropped),
+            assets::asset_clear_click.in_set(UiInteractionReactions),
+            assets::asset_create_click.in_set(UiInteractionReactions),
             assets::asset_drop_highlight,
-            rebuild::inspector_filter_sync,
-            systems::expand_all_click,
+            // The filter box is the only writer of the filter, so it has work
+            // only when the box's value (or the box itself) is new. Behind
+            // the state test and `panel_active` with `and_then`, so a hidden
+            // panel or the splash screen does not use up the change before the
+            // system can see it.
+            rebuild::inspector_filter_sync.run_if(
+                in_state(SplashState::Editor)
+                    .and_then(renzora_ember::dock::panel_active("inspector"))
+                    .and_then(any_match_filter::<(
+                        With<InspectorFilter>,
+                        Changed<renzora_ember::widgets::EmberTextInput>,
+                    )>),
+            ),
+            systems::expand_all_click.in_set(UiInteractionReactions),
             systems::sync_expand_glyph,
             systems::paint_section_headers,
-            systems::remember_inspector_sections,
-            systems::apply_expand_policy_change,
+            // Reacts only to `Changed<Section>` on these headers.
+            systems::remember_inspector_sections.run_if(any_with_component::<InspectorSectionHeader>),
+            // Its `Local` holds the policy it last saw, which only a settings
+            // write can move. `and_then` so a change made while the panel is
+            // hidden, or the settings loaded before the editor opens, are still
+            // news when it shows: its first run only records the policy, so a
+            // missed one would swallow the user's first real change instead.
+            systems::apply_expand_policy_change.run_if(
+                in_state(SplashState::Editor)
+                    .and_then(renzora_ember::dock::panel_active("inspector"))
+                    .and_then(resource_changed::<renzora_editor_framework::EditorSettings>),
+            ),
             // Nested: the surrounding tuple is at bevy's 20-element ceiling.
             (
-                reorder::section_reorder_drag,
-                reorder::section_reorder_autoscroll,
-                pages::rail_click,
+                // Its state lives in `SectionDrag`, and the gate stays open
+                // while a press or drag is held there, so the release that
+                // ends one is always seen.
+                reorder::section_reorder_drag.run_if(reorder::section_drag_may_act),
+                reorder::section_reorder_autoscroll.run_if(reorder::section_dragging),
+                pages::rail_click.in_set(UiInteractionReactions),
                 pages::page_strip_wheel,
                 crate::entity_header::entity_name_edit,
-                crate::entity_header::entity_custom_colour_toggle,
-                crate::entity_header::entity_icon_search,
+                crate::entity_header::entity_custom_colour_toggle.in_set(UiInteractionReactions),
+                crate::entity_header::entity_icon_search
+                    .run_if(any_with_component::<crate::entity_header::IconSearchInput>),
                 scene_page::refresh_scene_stats,
-                scene_page::set_boot_scene_click,
-                scene_page::add_world_env_click,
-                group::group_header_click,
+                scene_page::set_boot_scene_click.in_set(UiInteractionReactions),
+                scene_page::add_world_env_click.in_set(UiInteractionReactions),
+                group::group_header_click.in_set(UiInteractionReactions),
             ),
         )
             .run_if(in_state(SplashState::Editor))
@@ -397,7 +434,8 @@ pub fn register(app: &mut App) {
         // frame still has an unfilled body there, which is how it tells a real
         // open from any other change.
         (
-            cull::cull_offscreen_sections,
+            // Only acts on section bodies carrying a `SectionCull`.
+            cull::cull_offscreen_sections.run_if(any_with_component::<cull::SectionCull>),
             rebuild::rebuild_inspector,
             reveal::note_opened_section.pipe(reveal::reveal_opened_section),
             section::reconcile_section_bodies,

@@ -28,7 +28,7 @@ use renzora_ember::dock::{Dock, DockArea, DockDirty};
 use renzora_ember::font::{icon_text, EmberFonts};
 use renzora_ember::theme::{divider, header_bg, panel_bg, rgb, text_muted, window_bg};
 use renzora_ember::interaction::BLOCK;
-use renzora_ember::{EmberPlugin, UiInteraction};
+use renzora_ember::{EmberPlugin, UiInteraction, UiInteractionReactions};
 
 pub mod dock;
 
@@ -115,7 +115,11 @@ impl Plugin for ShellPlugin {
         // On the web nothing does (the marketplace is native-only), and the
         // system failed its parameter check every frame.
         app.add_message::<renzora_shell_api::ShellActionInvoked>();
-        app.add_systems(Update, toasts::forward_toasts);
+        app.add_systems(
+            Update,
+            toasts::forward_toasts
+                .run_if(|t: Option<Res<renzora_ui::Toasts>>| t.is_some_and(|t| !t.is_empty())),
+        );
         // Restore the persisted per-workspace dock layout if one exists, else use
         // the built-in defaults. When restoring, append any *new* built-in
         // workspace whose name the saved file predates — so engine updates that
@@ -217,7 +221,12 @@ impl Plugin for ShellPlugin {
         // conversion either: this dock already speaks ember's `DockTree`, which
         // is the type a plugin registers with.
         app.init_resource::<renzora_ember::workspace::PendingWorkspaces>()
-            .add_systems(Update, install_plugin_workspaces);
+            .add_systems(
+                Update,
+                install_plugin_workspaces.run_if(
+                    |p: Res<renzora_ember::workspace::PendingWorkspaces>| !p.0.is_empty(),
+                ),
+            );
         // The other half of that boundary: publish the workspace list outward
         // and perform switches asked for from outside this crate, so a plugin
         // can drive the ribbon without naming `ShellLayouts`.
@@ -257,7 +266,13 @@ impl Plugin for ShellPlugin {
         app.init_resource::<BottomSetDrag>();
         app.init_resource::<DocTabMru>();
         app.init_resource::<GlobalSceneHasCamera>();
-        app.add_systems(Update, track_global_scene_cameras);
+        // Its answer is a function of the project's autoload list alone, which
+        // only moves through a write to `CurrentProject`.
+        app.add_systems(
+            Update,
+            track_global_scene_cameras
+                .run_if(resource_exists_and_changed::<renzora_project_api::CurrentProject>),
+        );
         // The Game panel alone while an embedded game runs. Exclusive (it
         // swaps whole resources), and cheap: it returns at once unless the
         // game has just started or stopped.
@@ -266,11 +281,12 @@ impl Plugin for ShellPlugin {
         app.add_systems(
             Update,
             (
-                play_focus::play_session_clicks,
+                play_focus::play_session_clicks.in_set(UiInteractionReactions),
                 play_focus::finish_restart,
                 play_focus::play_focus,
-                play_focus::hide_chrome,
-                play_focus::fit_window_to_game,
+                (play_focus::hide_chrome, play_focus::fit_window_to_game)
+                    .chain()
+                    .run_if(play_focus::play_focus_live),
             )
                 .chain(),
         );
@@ -288,43 +304,77 @@ impl Plugin for ShellPlugin {
         app.add_systems(
             Update,
             (
-                manage_shell_root,
+                manage_shell_root.run_if(shell_root_mismatch),
                 apply_panel_meta,
-                ribbon_interact,
-                ribbon_context_menu,
-                ribbon_focus_rename,
-                ribbon_rename_commit,
+                ribbon_interact.run_if(ribbon::ribbon_drag_may_act),
+                ribbon_context_menu
+                    .run_if(bevy::input::common_conditions::input_just_pressed(MouseButton::Right)),
+                ribbon_focus_rename.run_if(any_with_component::<ribbon::RibbonRenameInput>),
+                ribbon_rename_commit.run_if(ribbon::ribbon_rename_live),
                 content_dispatch,
                 (
-                    play_btn_click,
+                    play_btn_click.in_set(UiInteractionReactions),
                     update_play_button,
-                    play_controls::play_caret_click,
+                    play_controls::play_caret_click.in_set(UiInteractionReactions),
                     play_controls::update_play_caret,
-                    scene_switcher::scene_switcher_open,
-                    scene_switcher::switcher_interact,
+                    scene_switcher::scene_switcher_open.in_set(UiInteractionReactions),
+                    scene_switcher::switcher_interact
+                        .run_if(resource_exists::<scene_switcher::SwitcherView>),
                 ),
-                plugin_install::install_buttons,
-                top_menu::reset_defaults_buttons,
-                palette_btn_click,
+                (plugin_install::install_buttons, top_menu::reset_defaults_buttons)
+                    .in_set(UiInteractionReactions),
+                palette_btn_click.in_set(UiInteractionReactions),
                 // `bump_theme_revision` first: an edit to a theme shader this
                 // frame should re-apply this frame, not next.
-                (bump_theme_revision, theme_bridge, sync_theme_menu_open).chain(),
-                (apply_chrome_style, title_bar_colour::sync_title_bar_colour),
                 (
-                    process_tab_close_request,
-                    close_tab_prompt_buttons,
-                    pending_close_after_save,
+                    bump_theme_revision
+                        .run_if(on_message::<renzora_project_api::project_files::ProjectFileChanged>),
+                    theme_bridge.run_if(theme_bridge::theme_inputs_changed),
+                    sync_theme_menu_open.run_if(theme_bridge::theme_dropup_changed),
+                )
+                    .chain(),
+                (
+                    // Its own early-out repaints only on a theme change or a
+                    // freshly spawned bar.
+                    apply_chrome_style.run_if(
+                        resource_changed::<renzora_ember::style::Theme>
+                            .or_eager(any_match_filter::<Added<status_bar::ChromeBar>>),
+                    ),
+                    title_bar_colour::sync_title_bar_colour,
                 ),
                 (
-                    sync_workspace_to_active_doc,
+                    process_tab_close_request.run_if(resource_exists::<save_prompts::TabCloseRequest>),
+                    close_tab_prompt_buttons.in_set(UiInteractionReactions),
+                    pending_close_after_save
+                        .run_if(resource_exists::<save_prompts::PendingCloseAfterSave>),
+                ),
+                (
+                    // Acts only when the active document changes, and switching
+                    // documents is a write to `DocumentTabState`.
+                    sync_workspace_to_active_doc
+                        .run_if(resource_exists_and_changed::<renzora_ui::DocumentTabState>),
                     sync_active_doc_to_workspace,
                     persist_dock_layout,
                 ),
-                (workspace_add_click, workspace_drop_to_new),
-                (window_btn_click, window_drag, window_resize_start, update_maximize_icon),
+                (workspace_add_click.in_set(UiInteractionReactions), workspace_drop_to_new),
+                // Only the button click is gated: `window_drag` keeps a
+                // double-click timer in a `Local`.
+                (
+                    window_btn_click.in_set(UiInteractionReactions),
+                    window_drag,
+                    window_resize_start.in_set(UiInteractionReactions),
+                    update_maximize_icon,
+                ),
                 // `exit_on_os_close` first: an Alt+F4 this frame should be
                 // answered this frame, not next.
-                (exit_on_os_close, process_exit_request, exit_prompt_buttons, pending_exit_after_save).chain(),
+                (
+                    exit_on_os_close.run_if(on_message::<bevy::window::WindowCloseRequested>),
+                    process_exit_request.run_if(resource_exists::<save_prompts::ExitRequest>),
+                    exit_prompt_buttons.in_set(UiInteractionReactions),
+                    pending_exit_after_save
+                        .run_if(resource_exists::<save_prompts::PendingExitAfterSave>),
+                )
+                    .chain(),
             ),
         );
         // Kept as its own `add_systems` call: the tuple above is already at the
@@ -332,9 +382,10 @@ impl Plugin for ShellPlugin {
         app.add_systems(
             Update,
             (
-                about::process_about_request,
-                about::about_credit_click,
-                status_bar::status_segment_click,
+                about::process_about_request.run_if(resource_exists::<about::ShowAboutRequested>),
+                about::about_credit_click.in_set(UiInteractionReactions),
+                status_bar::status_segment_click.in_set(UiInteractionReactions),
+                status_bar::render_status_segments,
                 (
                     contributors::poll_contributors,
                     about::about_contributors_fill,
@@ -344,57 +395,82 @@ impl Plugin for ShellPlugin {
                 // rather than beside the other two only because the tuple above
                 // is full.
                 (
-                    process_project_switch_request,
-                    switch_prompt_buttons,
-                    pending_switch_after_save,
+                    process_project_switch_request.run_if(
+                        resource_exists::<save_prompts::ProjectSwitchRequest>
+                            .or_else(resource_exists::<renzora_project_api::RequestSwitchProject>),
+                    ),
+                    switch_prompt_buttons.in_set(UiInteractionReactions),
+                    pending_switch_after_save
+                        .run_if(resource_exists::<save_prompts::PendingSwitchAfterSave>),
                 ),
                 // Web-only: the fullscreen toggle that stands in for the
                 // window controls.
                 #[cfg(target_arch = "wasm32")]
                 (web_fullscreen_click, sync_web_fullscreen_icon),
                 relocalize_on_language_change,
-                (settings_btn_click, shell_action_press, shell_action_chip),
-                sync_hierarchy_filter_to_workspace,
+                (
+                    settings_btn_click,
+                    shell_action_press,
+                    shell_action_chip,
+                )
+                    .in_set(UiInteractionReactions),
+                sync_hierarchy_filter_to_workspace.run_if(dock_trees_changed),
                 toggle_bottom_panel,
                 (
                     // First: the one-shot load cap settles the restored height
                     // before anything else this frame reads or writes it.
                     clamp_bottom_dock_on_load,
                     sync_collapsed_bottom_bar,
-                    collapsed_bottom_tab_click,
-                    collapsed_bottom_open_click,
+                    collapsed_bottom_tab_click.in_set(UiInteractionReactions),
+                    collapsed_bottom_open_click.in_set(UiInteractionReactions),
                     collapsed_bottom_bar_drag,
-                    collapsed_bottom_tab_hover,
-                    bottom_dock_close_click,
-                    bottom_dock_mode_click,
+                    collapsed_bottom_tab_hover.run_if(any_match_filter::<(
+                        Changed<UiInteraction>,
+                        Or<(
+                            With<bottom_dock::CollapsedBottomTab>,
+                            With<bottom_dock::CollapsedBottomOpenBtn>,
+                        )>,
+                    )>),
+                    bottom_dock_close_click.in_set(UiInteractionReactions),
+                    bottom_dock_mode_click.in_set(UiInteractionReactions),
                     // Act, then rebuild the menu, so a switch or a new set is
                     // reflected in the same frame it was asked for. The rename
                     // commit runs first for the same reason: its result is one
                     // of the things the rebuild has to pick up.
-                    bottom_set_rename_commit,
+                    bottom_set_rename_commit.run_if(panel_sets::bottom_set_rename_live),
                     // Before the click system and the rebuild: this is what
                     // decides whether a release was a pick or a reorder, and
                     // both change the list the rebuild reads.
-                    bottom_set_drag,
-                    bottom_set_menu_click,
-                    sync_bottom_set_menu,
-                    bottom_set_focus_rename,
+                    bottom_set_drag.run_if(panel_sets::bottom_set_drag_may_act),
+                    bottom_set_menu_click.in_set(UiInteractionReactions),
+                    sync_bottom_set_menu.run_if(panel_sets::bottom_set_menu_stale),
+                    bottom_set_focus_rename
+                        .run_if(any_with_component::<panel_sets::BottomSetRenameInput>),
                     // Press before drag, so a grip press and the first motion
                     // of the same gesture can't be processed out of order.
-                    bottom_dock_grip_press,
-                    bottom_dock_resize_drag,
+                    bottom_dock_grip_press
+                        .run_if(bevy::input::common_conditions::input_just_pressed(MouseButton::Left)),
+                    bottom_dock_resize_drag.run_if(bottom_dock::bottom_dock_resizing),
                     // After everything that can flip `open`, before the node
                     // sync that draws the result: the auto-hide decides what
                     // `open` should be for this frame, then the animation
                     // advances toward it.
-                    bottom_dock_drag_reveal,
-                    animate_bottom_dock,
+                    bottom_dock_drag_reveal.run_if(bottom_dock::bottom_dock_drag_reveal_live),
+                    animate_bottom_dock.run_if(bottom_dock::bottom_dock_sliding),
                     // Last: apply whatever the above decided this frame, so the
                     // panel never renders a frame at a stale height or mode.
                     // Nested so the outer tuple stays inside the 20-system
                     // limit, and chained because both touch `UiInteraction`.
-                    (sync_bottom_dock_node, clear_bottom_dock_hover_on_hide).chain(),
-                    sync_bottom_dock_mode_btn,
+                    // `sync_bottom_dock_node` stays ungated: it re-clears the
+                    // hidden controls' `UiInteraction` every frame they are
+                    // hidden. The hover clear acts only on a show/hide edge,
+                    // and both halves of `shown` live in `BottomDock`.
+                    (
+                        sync_bottom_dock_node,
+                        clear_bottom_dock_hover_on_hide.run_if(resource_changed::<BottomDock>),
+                    )
+                        .chain(),
+                    sync_bottom_dock_mode_btn.run_if(bottom_dock::bottom_dock_mode_btn_stale),
                 )
                     .chain(),
             ),
@@ -506,6 +582,30 @@ fn relocalize_on_language_change(
 }
 
 // ── Systems ─────────────────────────────────────────────────────────────────
+
+/// Run condition for [`manage_shell_root`]: the chrome's presence disagrees with
+/// whether the editor is on screen, which is the only case it acts on. The same
+/// test the system opens with, without dispatching it on the frames it passes.
+fn shell_root_mismatch(
+    splash: Option<Res<State<renzora_project_api::SplashState>>>,
+    roots: Query<(), With<ShellRoot>>,
+) -> bool {
+    let want = splash.is_none_or(|s| *s.get() == renzora_project_api::SplashState::Editor);
+    want == roots.is_empty()
+}
+
+/// Run condition for [`sync_hierarchy_filter_to_workspace`]: its answer is a
+/// function of which panels are visible, and that lives in these three dock
+/// trees. Nothing else writes the two resources it sets.
+fn dock_trees_changed(
+    dock: Option<Res<Dock>>,
+    fixed: Option<Res<renzora_ember::dock::FixedDock>>,
+    wins: Option<Res<renzora_ember::dock::DockWindows>>,
+) -> bool {
+    dock.is_some_and(|d| d.is_changed())
+        || fixed.is_some_and(|f| f.is_changed())
+        || wins.is_some_and(|w| w.is_changed())
+}
 
 /// Spawn the chrome + dock area (and trigger the ember dock to build into it),
 /// but only once the splash is out of the way.
@@ -979,23 +1079,36 @@ fn persist_dock_layout(
     focus: Res<play_focus::PlayFocus>,
     mut pending: Local<bool>,
     mut last_saved: Local<Option<String>>,
+    mut last_snapshot: Local<Option<std::time::Instant>>,
+    mut changed_streak: Local<[u32; 6]>,
 ) {
     // Floating-window geometry changes arrive as window events, not resource
-    // mutations — fold them into the trigger so an OS move/resize of a tear-off
+    // mutations: fold them into the trigger so an OS move/resize of a tear-off
     // window persists once it settles.
     let float_geo_changed = moved
         .read()
         .map(|m| m.window)
         .chain(resized.read().map(|r| r.window))
         .any(|w| floats.0.iter().any(|s| s.window == w));
-    if dock.is_changed()
-        || layouts.is_changed()
-        || bottom.is_changed()
-        || bottom_sets.is_changed()
-        || fixed.is_changed()
-        || floats.is_changed()
-        || float_geo_changed
-    {
+    let changed = [
+        dock.is_changed(),
+        layouts.is_changed(),
+        bottom.is_changed(),
+        bottom_sets.is_changed(),
+        fixed.is_changed(),
+        floats.is_changed(),
+    ];
+    // A resource that reads as changed on every frame is being written
+    // through `ResMut` when nothing changed, which costs every system that
+    // watches it (this one included). Say which, once.
+    const NAMES: [&str; 6] = ["Dock", "ShellLayouts", "BottomDock", "BottomPanelSets", "FixedDock", "DockWindows"];
+    for (i, c) in changed.iter().enumerate() {
+        changed_streak[i] = if *c { changed_streak[i].saturating_add(1) } else { 0 };
+        if changed_streak[i] == 120 {
+            warn!("{} has been marked changed on 120 frames in a row without the layout settling; something writes it every frame", NAMES[i]);
+        }
+    }
+    if changed.iter().any(|c| *c) || float_geo_changed {
         *pending = true;
     }
     // Not while the game has the workspace to itself: the live tree is then
@@ -1004,6 +1117,14 @@ fn persist_dock_layout(
     if !*pending || mouse.pressed(MouseButton::Left) || focus.active() {
         return;
     }
+    // At most once a second: the snapshot below clones every workspace tree
+    // and serializes the lot, and a layout only has to reach the disk, not
+    // follow every frame of a change. A change in the meantime stays pending.
+    let now = std::time::Instant::now();
+    if last_snapshot.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(1)) {
+        return;
+    }
+    *last_snapshot = Some(now);
     *pending = false;
 
     // Snapshot all workspaces with the active slot's tree taken from the live

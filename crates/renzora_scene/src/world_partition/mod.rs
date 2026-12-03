@@ -299,7 +299,8 @@ pub(crate) fn register(app: &mut App) {
     use renzora_shell_api::{EntityAction, RegisterEntityAction};
     use renzora_editor_framework::AppEditorExt;
 
-    app.register_inspector(world_partition_entry());
+    app.register_inspector(world_partition_entry())
+        .inspector_reads::<WorldPartition>("world_partition");
     app.register_entity_action(
         EntityAction::new("partition_into_cells", partition_from_hierarchy)
             .label("hierarchy.action.partition_into_cells", "Partition into cells")
@@ -319,7 +320,10 @@ pub(crate) fn register(app: &mut App) {
             drive_partition_cells_in_editor
                 .run_if(wp::partition_streams_in_editor_condition),
             clear_partition_progress
-                .run_if(not(wp::partition_streams_in_editor_condition)),
+                .run_if(not(wp::partition_streams_in_editor_condition))
+                .run_if(|work: Option<Res<renzora_viewport_api::ViewportWork>>| {
+                    work.is_some_and(|w| w.get("world_partition").is_some())
+                }),
         )
             .run_if(in_state(SplashState::Editor)),
     );
