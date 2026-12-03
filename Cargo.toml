@@ -671,6 +671,10 @@ strip = "symbols"
 # `target/dist/incremental`.
 incremental = true
 
+[profile.dev]
+debug = 0
+incremental = false
+
 [profile.release]
 # Size-optimised, for what actually ships. `renzora.exe` had reached 187 MB and
 # `renzora-editor.exe` 266 MB, of which 68% was `.text` — monomorphized generic
@@ -698,9 +702,12 @@ incremental = true
 # `catch_unwind`; under `panic = "abort"` that becomes a no-op and one panicking
 # request takes the whole editor down instead of being contained. The ~6 MB of
 # `.pdata` unwind tables it would save are not worth that.
-opt-level = "s"
+opt-level = 3
 lto = "thin"
+codegen-units = 1
 strip = "symbols"
+debug = 0
+incremental = false
 
 # Lean release profile for the single-binary game export.
 #
