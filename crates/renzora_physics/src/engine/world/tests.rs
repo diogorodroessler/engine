@@ -24,6 +24,40 @@ fn run(world: &mut World, seconds: f32) {
     }
 }
 
+/// The step visits only bodies that are not static, so a body's kind changing,
+/// or a body leaving and its slot being reused, must keep that list right: a
+/// body made dynamic falls, one made static stays put, and a reused slot moves
+/// only if its new body can.
+#[test]
+fn the_step_follows_bodies_changing_kind() {
+    let mut w = World::new(WorldSettings::default());
+    let a = fixed_point(&mut w, Vec3::new(0.0, 10.0, 0.0));
+    w.add_collider(ColliderDesc::new(Shape::cuboid(Vec3::splat(0.5))), Some(a));
+    run(&mut w, 0.5);
+    assert_eq!(w.body(a).unwrap().iso.pos.y, 10.0, "a static body moved");
+
+    w.set_body_kind(a, BodyKind::Dynamic);
+    run(&mut w, 0.5);
+    let fallen = w.body(a).unwrap().iso.pos.y;
+    assert!(fallen < 9.0, "a body made dynamic did not fall: {fallen}");
+
+    w.set_body_kind(a, BodyKind::Static);
+    run(&mut w, 0.5);
+    assert_eq!(w.body(a).unwrap().iso.pos.y, fallen, "a body made static kept moving");
+
+    let k = w.add_body(BodyDesc { kind: BodyKind::Kinematic, ..Default::default() });
+    w.set_kinematic_target(a, Iso::from_pos(Vec3::new(3.0, 0.0, 0.0)));
+    assert_eq!(w.body(a).unwrap().iso.pos.x, 3.0, "a static body's target did not place it");
+
+    w.remove_body(k);
+    let b = drop_body(&mut w, Shape::sphere(0.5), Vec3::new(0.0, 5.0, 0.0));
+    let c = fixed_point(&mut w, Vec3::new(0.0, 5.0, 0.0));
+    run(&mut w, 0.5);
+    assert!(w.body(b).unwrap().iso.pos.y < 4.5, "a dynamic body in a reused slot did not fall");
+    assert_eq!(w.body(c).unwrap().iso.pos.y, 5.0, "a static body in a reused slot moved");
+    assert_eq!(w.movable.len(), 1, "the list holds only the one dynamic body");
+}
+
 #[test]
 fn a_box_falls_and_rests_on_the_ground() {
     let mut w = World::new(WorldSettings::default());
@@ -560,6 +594,41 @@ fn a_threaded_solve_is_as_deterministic_as_a_serial_one() {
         b.step(1.0 / 60.0);
     }
     assert_eq!(a.state_hash(), b.state_hash());
+}
+
+/// Two big worlds stepped at the same moment from two threads, as tests and
+/// a game with two physics worlds do. A big world's step runs on a physics
+/// thread (see `World::step`); if a second one could block there while the
+/// first's solver waited at a barrier for that same thread, this would hang.
+/// Both must also come out the same as each other.
+#[test]
+fn two_big_worlds_stepping_at_once_neither_hang_nor_differ() {
+    let build = || {
+        let mut w = World::new(WorldSettings { substeps: 6, ..Default::default() });
+        ground(&mut w);
+        for row in 0..30u32 {
+            for i in 0..(30 - row) {
+                let x = (i as f32 - (29 - row) as f32 * 0.5) * 1.05;
+                drop_body(&mut w, Shape::cuboid(Vec3::splat(0.5)), Vec3::new(x, 0.5 + row as f32, 0.0));
+            }
+        }
+        w
+    };
+    let hashes: Vec<u64> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(move || {
+                    let mut w = build();
+                    for _ in 0..40 {
+                        w.step(1.0 / 60.0);
+                    }
+                    w.state_hash()
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    assert_eq!(hashes[0], hashes[1]);
 }
 
 // ----- scale -----

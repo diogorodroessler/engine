@@ -71,6 +71,12 @@ pub(crate) struct BodyEntry {
     /// The entity's `Transform` as last read or written. A different one
     /// means something else moved the entity, which then moves the body.
     pub seen: Transform,
+    /// The parent's placement as last read, unless the parent is a dynamic
+    /// body (whose moves are the simulation's own, see `sync`). A different
+    /// one means the parent was moved, and the body has to follow it: its own
+    /// `Transform` is unchanged by that, so `seen` alone never noticed, and a
+    /// building under a moved group kept colliding where the group had been.
+    pub parent_seen: Option<GlobalTransform>,
     /// A 2D body's draw depth, which the planar world does not keep.
     pub depth: f32,
 }
@@ -91,6 +97,21 @@ pub(crate) struct ColliderEntry {
     /// What the parts were built from. Compared by value: the engine may
     /// re-insert an unchanged collider, and rebuilding drops its contacts.
     pub resolved: renzora_physics_api::physics::ResolvedCollider,
+    /// What `rel` and `scale` were last worked out from: the entity's own
+    /// `Transform`, its parent's placement, and its owner body's placement
+    /// when the owner is an ancestor. While none of them moves, neither can
+    /// the collider, so the sync skips placing it. Without this every collider
+    /// below a folder was placed again every frame: 2.3 ms in a town of 26,000
+    /// entities whose buildings sit under group entities.
+    pub placed_from: PlacedFrom,
+}
+
+/// See [`ColliderEntry::placed_from`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct PlacedFrom {
+    pub transform: Transform,
+    pub parent: Option<GlobalTransform>,
+    pub owner: Option<GlobalTransform>,
 }
 
 /// One world: the core simulation and the map from entities into it.
@@ -112,6 +133,11 @@ pub struct Sim {
     /// This frame's stepping so far, for `PhysicsStats`: wall time, how many
     /// steps, and the core's own split of it. Emptied when it is reported.
     pub(crate) frame: FrameSteps,
+    /// Set when entries left the maps above without their entities changing
+    /// (a new or reset world, a strip), so the next sync checks every entity
+    /// against them. Otherwise an unchanged entity is assumed to still be in
+    /// them, which is what lets the sync skip it without a lookup.
+    pub(crate) recheck: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -142,6 +168,7 @@ impl Sim {
             forces: EntityHashMap::default(),
             joints: EntityHashMap::default(),
             frame: FrameSteps::default(),
+            recheck: true,
         }
     }
 
@@ -152,6 +179,8 @@ impl Sim {
 
     /// Take an entity's body and colliders out of the world.
     pub(crate) fn remove_entity(&mut self, entity: Entity) {
+        // Its children's colliders can go with its body below.
+        self.recheck = true;
         if let Some(c) = self.colliders.remove(&entity) {
             for h in c.handles {
                 self.world.remove_collider(h);

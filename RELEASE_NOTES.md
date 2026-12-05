@@ -1,5 +1,51 @@
 # Renzora Engine `r1-alpha8`
 
+## 2026-12-04 13:13
+- docs: the r1-alpha8 docs are rewritten as a Making Games track with editor screenshots and an Engine Development track
+- fix(scripting): the new Rust script template no longer mentions Lua
+
+## 2026-12-04 06:59
+- fix(render): meshes no longer build ray tracing structures while Solari is off, which leaked GPU memory on every scene reload
+- perf(physics): a step shares its work across threads from smaller piles, and worlds of 100 bodies or more step on the physics pool
+
+## 2026-12-04 06:08
+- perf(physics): large piles of colliding bodies step faster, up to twice as fast on CPUs with several L3 caches
+
+## 2026-12-04 00:43
+- perf(physics): static bodies and colliders that did not change are no longer visited each frame
+
+## 2026-12-04 00:32
+- perf(editor): blockout grid projection no longer checks every primitive in the scene each frame
+
+## 2026-12-04 00:26
+- perf(render): virtual geometry no longer checks every mesh in the scene each frame
+
+## 2026-12-04 00:19
+- fix(render): sky lighting no longer comes out black when a game starts while its shaders are still compiling
+
+## 2026-12-04 00:11
+- perf(render): ordinary meshes are culled on the GPU instead of checked one by one on the CPU every frame
+
+## 2026-12-03 23:57
+- feat(profiler): parallel queries show up named for what they iterate instead of as one `par_for_each` line
+
+## 2026-12-03 23:38
+- perf(physics): bodies' script-readable physics and collision state is refreshed only for bodies whose velocity or contacts changed
+- perf(physics): physics stats are counted only while the Physics Stats panel (or anything else asking for them) is showing
+
+## 2026-12-03 23:31
+- perf(physics): scenes with tens of thousands of static bodies spend far less time keeping physics in step each frame
+
+## 2026-12-03 23:26
+- perf(physics): static bodies no longer cost anything each frame when velocities are reported
+
+## 2026-12-03 23:06
+- perf(scripting): a scene whose only scripts are Rust scripts no longer slows down as it gains entities
+
+## 2026-12-03 20:49
+- perf(physics): bodies and colliders that have not moved or changed no longer cost anything each frame
+- fix(physics): a body under a group entity now follows the group when the group is moved
+
 ## 2026-12-03 20:27
 - fix(editor): the bottom panel keeps its tabs after stopping a game played in the Game panel
 
