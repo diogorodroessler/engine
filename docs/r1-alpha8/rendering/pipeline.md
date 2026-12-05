@@ -44,6 +44,12 @@ The same reasoning keeps other bindings resident instead of toggled: a camera ge
 
 `DeferredPrepass` is the exception, added in `PostUpdate` by `ensure_deferred_prepass_on_cameras` once the project's rendering mode resolves to deferred.
 
+### Inactive cameras give their textures back
+
+Bevy keeps every per-view texture (the main colour pair, depth, prepass and G-buffer, bloom, TAA history, and every pass's own) on an inactive camera's render entity, because its prepare systems only visit cameras that are still extracted. In the editor that is every preview and capture camera that ever rendered: nine sets of frame textures on the Bistro with two cameras drawing.
+
+`renzora_runtime`'s `idle_cameras` releases them. A camera inactive for two seconds loses `SyncToRenderWorld` and `RenderEntity`, so Bevy despawns its render entity with everything on it; when the camera is made active again, the marker goes back on in `Last` of the same frame and extraction gives it a fresh render entity before it renders. Its per-view history (TAA, auto exposure, SSIL) starts over, as for a new camera. Both components must come off together: Bevy's sync leaves `RenderEntity` behind when the marker goes, and adding the marker back while it is there panics.
+
 ### Forward and deferred
 
 ```toml
@@ -191,7 +197,7 @@ pub struct SsaoSection {
 }
 ```
 
-Off removes the component outright: unlike the bindings above, SSAO's pipeline key reads the component directly, so toggling it by presence is safe. Values are clamped on the way to Bevy (`slice_count` 1 to 16, `samples_per_slice_side` 1 to 8) so a hand-edited scene cannot produce an empty or enormous pass. A camera with `SolariLit` gets no SSAO whatever the section says, and the section keeps its value for when Solari stops.
+Off removes the component outright: unlike the bindings above, SSAO's pipeline key reads the component directly, so toggling it by presence is safe. Values are clamped on the way to Bevy (`slice_count` 1 to 16, `samples_per_slice_side` 1 to 8) so a hand-edited scene cannot produce an empty or enormous pass. A camera with `SolariLit` or `SsilLit` gets no SSAO whatever the section says (both carry their own occlusion), and the section keeps its value for when they stop.
 
 ## Graphics quality tiers
 
