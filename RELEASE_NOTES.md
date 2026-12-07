@@ -1,5 +1,125 @@
 # Renzora Engine `r1-alpha8`
 
+## 2026-12-07 08:12
+- fix(editor): the 2D rulers and selection outline stay on the grid and the object while the window or a panel is resized
+- feat(2d): a selected shape is outlined round its own edge instead of a box
+
+## 2026-12-07 07:43
+- feat(2d): Rectangle 2D, Circle 2D and Polygon 2D shapes, filled with a colour or a repeating texture
+- feat(2d): a polygon's points are dragged, added and removed in the 2D view, and its outline becomes a collider in one click
+- feat(plugin): `OverlayHover2d` is kept per owner, so several 2D overlays can claim the pointer without overwriting each other
+
+## 2026-12-06 21:16
+- fix(editor): selecting many entities at once logs a short summary instead of every id
+- fix(editor): Add Entity no longer lists the Environment category twice
+- fix(editor): category counts in Add Entity and Add Panel follow the search
+- fix(editor): clicking a category near the bottom of a picker's sidebar highlights that category
+
+## 2026-12-06 19:43
+- fix(editor): the title bar and status bar drop their least important items on a narrow window instead of drawing them over each other
+- feat(editor): vector fields in the inspector move their label above the X/Y/Z boxes when the panel is narrow
+- feat(plugin): a status-bar segment can set a priority for how long it stays on a narrow status bar
+
+## 2026-12-06 19:20
+- feat(editor): the Light theme is now a warm paper palette with a clay accent
+- fix(editor): a selected hierarchy row's name is readable on the Light theme
+
+## 2026-12-06 18:37
+- fix(editor): text boxes on the launcher take clicks and typing again, with the caret beside the text
+- fix(editor): the language picker fills all three columns
+- feat(editor): the launcher lists plugins and builds one per row, and templates three across in a scrolling list
+- feat(editor): the loading screen shows a larger percentage with the megabytes read beside the current step
+
+## 2026-12-06 18:23
+- fix(editor): the loading screen's progress and percentage show only the loader's real progress, with no timed creep or smoothing
+
+## 2026-12-06 18:16
+- feat(editor): the loading screen's ribbons fill with light as a project loads, under its name and the current step
+
+## 2026-12-06 16:09
+- feat(editor): the launcher's New project and Open project buttons sit centred under the project tiles
+- feat(editor): the launcher has its own language picker, with larger tiles and a search box
+- feat(editor): the sign-in panel takes the launcher's look when opened from the launcher
+- feat(editor): Templates cards show the template's picture
+- feat(editor): Plugins cards are redesigned, with the creator, price and a compact button
+- feat(editor): the Updates page has titled Settings and Every build cards
+- fix(editor): text boxes on the launcher no longer draw the editor's grey box inside the search pill
+- fix(editor): the Dev mode switch on Updates is round when turned on
+- fix(editor): scrollbars on the launcher stop short of the bottom strip
+
+## 2026-12-06 15:51
+- feat(editor): the launcher shows two rows of equal project tiles, a click opens a project, and the heading follows the tile under the cursor
+
+## 2026-12-06 15:43
+- feat(editor): the launcher's project tiles swell as the cursor nears them
+- feat(editor): the launcher's Projects heading is the selected project's name, with when it was last saved and where it lives above it
+
+## 2026-12-06 15:28
+- feat(editor): the launcher's cards are frosted glass that blurs the animated sky behind them
+
+## 2026-12-06 14:54
+- feat(editor): the launcher's Plugins, Updates and Changelog lists scroll inside their section with a launcher-coloured scrollbar
+- fix(editor): the launcher's changelog notes use the card's full width instead of wrapping one word to a line
+
+## 2026-12-06 14:49
+- feat(editor): launcher sections each fill the window and its links glide between them with no scrolling, and long lists turn pages with arrow buttons
+- feat(editor): the launcher's top bar drops the logo and version and shows the language's name beside the globe
+- feat(editor): the launcher's bottom strip drops the update note and shows the GitHub star count in brackets
+
+## 2026-12-06 14:39
+- feat(editor): the launcher is one scrolling page whose top-bar links scroll to each section, and New project sits beside Open project as its own button
+
+## 2026-12-06 14:05
+- feat(editor): the launcher shows the selected project's picture sharp and clear across the whole window, from a full-size picture saved with the scene
+
+## 2026-12-06 13:57
+- feat(editor): the launcher's projects sit in one row sized to the window, with an All projects tile, arrow-key selection and the selected project's picture behind the page
+
+## 2026-12-06 13:48
+- feat(editor): launcher project tiles wrap onto more rows instead of scrolling sideways, and the launcher's cards and text are darker violet and lavender rather than grey
+
+## 2026-12-06 13:35
+- fix(editor): the launcher's background animates on ultrawide and 4K displays unless Launcher Effects is set to Reduced
+- feat(editor): the launcher's pages, top bar and bottom strip follow the new design, with real font weights, plugin filters and a redrawn Updates page
+- feat(editor): launcher project tiles show a picture of the project's main scene, and colours when it has never been saved
+
+## 2026-12-06 12:40
+- feat(editor): a redesigned launcher with page tabs, a greeting, large project tiles and frosted cards over drifting ribbons of light
+- feat(editor): the loading screen shares the launcher's ribbon backdrop
+
+## 2026-12-06 10:10
+- feat(editor): a redesigned project loading screen, where each texture pops into a mosaic as it decodes beside a live feed of every load step
+
+## 2026-12-06 09:27
+- docs: an API Reference section with a page for every engine API, every name under `renzora::`, and every script function
+- feat(xtask): `cargo renzora api-docs` regenerates the script function reference from the staged engine
+
+## 2026-12-06 09:11
+- fix(runtime): a loading scene is no longer drawn for a frame before the loading screen; only global scenes show until it has loaded
+- feat(runtime): Show Scene While Loading, a project setting scripts can also change, lets a see-through loading screen show the level arriving
+
+## 2026-12-06 08:21
+- fix(export): a lean export keeps the Bevy features a linked plugin uses, so plugins that draw gizmos (such as Parkour) compile into the game again
+
+## 2026-12-06 07:13
+- fix(physics): characters no longer fall through a large level at the start of a game, because physics waits until the level's mesh collider is built while scripts keep running
+
+## 2026-12-06 06:07
+- fix(release): a nightly is published for every platform that built, instead of being held back when one platform fails
+- fix(release): macOS notarization retries when Apple's notarytool crashes while waiting
+- feat(release): a failed engine build re-runs its failed jobs once automatically, uploading plugins and notifying the website only for what the first attempt missed
+
+## 2026-12-05 14:54
+- fix(sdk): Rust scripts and native plugins link again on hosts without `/lib64` or `/usr/lib64` (NixOS, trimmed containers), because the staged SDK's GNU ld linker scripts are rewritten to resolve through its own `-L native/<n>` path
+
+## 2026-12-05 10:45
+- fix(inspector): scrolling past a large section such as Terrain no longer makes the inspector jump up and down
+
+## 2026-12-05 09:52
+- fix(code-editor): clicking outside the code editor takes typing focus away from it, so WASD in the viewport no longer types into an open script
+- feat(code-editor): the Minimap toggle now shows a minimap of the file, which you can click or drag to scroll
+- fix(camera): the mouse pointer no longer flashes at a stray spot for a frame when you let go of a right-drag in the viewport
+
 ## 2026-12-05 06:33
 - fix(runtime): a 3D game with a render scale below 1 no longer walks its whole scene for 2D draw order every frame
 - feat(bench): `pack_game` packs a project into a game's rpak without the editor, for benching a shipped game
