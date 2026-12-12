@@ -36,6 +36,8 @@ members = [
     # explicitly, not globbed, so `bevy_oxr`, its own vendored workspace, is not
     # picked up.
     "vendor/bevy_hui",
+    # ThirdParty crates
+    "crates/thirdparty/*"
 ]
 # Trees that come in as git subtrees and build only as dependencies: Bevy (its
 # own workspace) and the single-crate subtrees, which would otherwise be claimed
