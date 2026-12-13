@@ -27,15 +27,6 @@ members = [
     # member glob that matches nothing is a hard error, so this stays valid only
     # while ≥1 `editor/` subcrate exists.
     "crates/renzora_*/editor",
-    # NOTE: `xtask` (`cargo renzora`) is deliberately NOT a member — it is its
-    # own workspace root. It generates the plugin `path` dependencies, and cargo
-    # refuses to load a workspace with a dangling one, so as a member it could
-    # not be built to repair the very tree it maintains. See `xtask/Cargo.toml`.
-    # Third-party crates built on Bevy, carried in the tree and pointed at
-    # `bevy/` (CLAUDE.md §8). `crates/` holds only Renzora's own crates. Listed
-    # explicitly, not globbed, so `bevy_oxr`, its own vendored workspace, is not
-    # picked up.
-    "vendor/bevy_hui",
     # ThirdParty crates
     "crates/thirdparty/wgpu_3dgs/*"
     # Third-party crates built on Bevy are carried in `vendor/`, pointed at
