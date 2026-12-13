@@ -37,7 +37,7 @@ members = [
     # picked up.
     "vendor/bevy_hui",
     # ThirdParty crates
-    "crates/thirdparty/*"
+    "crates/thirdparty/wgpu_3dgs/*"
 ]
 # Trees that come in as git subtrees and build only as dependencies: Bevy (its
 # own workspace) and the single-crate subtrees, which would otherwise be claimed
