@@ -582,7 +582,7 @@ impl Plugin for RuntimePlugin {
                     app.insert_resource(renzora_lang_api::ProjectLanguagePacks { sources });
                     // The project's themes, for the same reason: a game lists
                     // them by looking in `themes/`, and an archive has no
-                    // folder to look in. See `renzora_ember::game_theme`.
+                    // folder to look in. See `renzora_ui::game_theme`.
                     let files: Vec<(String, String)> = archive
                         .paths()
                         .filter(|p| p.starts_with("themes/") && p.to_ascii_lowercase().ends_with(".toml"))
@@ -1137,7 +1137,8 @@ type RuntimeEffectSources = (
 /// the call site by `EditorSession` (added only when `!is_editor`).
 fn update_runtime_effect_routing(
     mut routing: ResMut<renzora_scene_api::EffectRouting>,
-    cameras: Query<(Entity, Option<&DefaultCamera>, &Camera), With<SceneCamera>>,
+    // A camera drawing into the UI is never the game's view.
+    cameras: Query<(Entity, Option<&DefaultCamera>, &Camera), (With<SceneCamera>, Without<renzora_scene_api::UiViewCamera>)>,
     all_entities: Query<Entity, RuntimeEffectSources>,
 ) {
     // Find the active camera (DefaultCamera > first active SceneCamera)

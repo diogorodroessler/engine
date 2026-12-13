@@ -19,7 +19,7 @@
 //!
 //! A second, tiny `App` is the way out: bare `DefaultPlugins`, one window, a
 //! handful of nodes. It runs, finishes, and the process restarts into the
-//! ordinary editor with everything in place. Nothing here uses `renzora_ember`,
+//! ordinary editor with everything in place. Nothing here uses `renzora_ui`,
 //! deliberately — the theme, fonts and stylesheet all live behind engine plugins
 //! this app does not have, and pulling them in would make setup depend on most
 //! of the thing it exists to set up.
@@ -854,7 +854,7 @@ fn chrome_input(
 
     // The window manager owns the button now and never hands back the release,
     // so the button would read as held and the next `just_pressed` would never
-    // come. `renzora_ui::window_chrome` has the long version of this; `reset`
+    // come. `renzora_editor_framework::window_chrome` has the long version of this; `reset`
     // rather than `release` so no button under the cursor sees a synthetic
     // click.
     if handed_to_wm {

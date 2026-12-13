@@ -10,13 +10,13 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
-use renzora_ember::UiCursor;
+use renzora_ui::UiCursor;
 
 use renzora_project_api::CurrentProject;
 use renzora_editor_framework::{EditorCommands, EditorSelection};
-use renzora_ember::widgets::PointerOverOverlay;
-use renzora_ui::asset_drag::AssetDragPayload;
-use renzora_ui::{DocumentTabState, Toasts};
+use renzora_ui::widgets::PointerOverOverlay;
+use renzora_editor_api::AssetDragPayload;
+use renzora_shell_api::{DocumentTabState, Toasts};
 
 /// Scene file extensions accepted by a hierarchy drop — kept in sync with the
 /// viewport's `scene_drop::SCENE_EXTENSIONS`.

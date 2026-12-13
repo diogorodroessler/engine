@@ -9,8 +9,8 @@
 
 use bevy::prelude::*;
 
-use renzora_ember::font::EmberFonts;
-use renzora_ember::UiInteraction;
+use renzora_ui::font::EmberFonts;
+use renzora_ui::UiInteraction;
 
 use crate::documents::close_doc_tab_by_id;
 
@@ -40,7 +40,7 @@ pub(crate) struct ExitPromptDiscard;
 pub(crate) struct ExitPromptCancel;
 
 /// Are there any documents with unsaved edits?
-fn any_unsaved(tabs: &renzora_ui::DocumentTabState) -> bool {
+fn any_unsaved(tabs: &renzora_shell_api::DocumentTabState) -> bool {
     tabs.tabs.iter().any(|t| t.is_modified)
 }
 
@@ -56,7 +56,7 @@ fn any_unsaved(tabs: &renzora_ui::DocumentTabState) -> bool {
 /// turns that handler off — see `renzora_runtime::add_default_rendering` — and
 /// routes the request here instead.
 ///
-/// Float dock windows are deliberately not touched: `renzora_ember`'s
+/// Float dock windows are deliberately not touched: `renzora_ui`'s
 /// `process_dock_window_closes` already answers their close requests, and it has
 /// to, because their camera and UI root must go in the same command batch.
 pub(crate) fn exit_on_os_close(
@@ -77,7 +77,7 @@ pub(crate) fn exit_on_os_close(
 /// otherwise open the save-confirmation overlay.
 pub(crate) fn process_exit_request(
     req: Option<Res<ExitRequest>>,
-    tabs: Option<Res<renzora_ui::DocumentTabState>>,
+    tabs: Option<Res<renzora_shell_api::DocumentTabState>>,
     fonts: Option<Res<EmberFonts>>,
     mut exit: MessageWriter<AppExit>,
     open: Query<(), With<ExitPromptRoot>>,
@@ -102,7 +102,7 @@ pub(crate) fn process_exit_request(
     // `kill_on_app_exit`, the two raced, and losing the race meant the fast exit
     // was missed and the `World` unwound slowly instead. That race is gone —
     // `kill_on_app_exit` is now ordered after
-    // `renzora_ui::window_chrome::WindowActionSet` — so either route exits
+    // `renzora_shell_api::window_chrome::WindowActionSet` — so either route exits
     // promptly.
     if !dirty || fonts.is_none() {
         exit.write(AppExit::Success);
@@ -124,7 +124,7 @@ pub(crate) fn process_exit_request(
 /// `apply_theme` paints it the highlight color rather than the plain one.
 /// The unsaved-changes overlay, as `(root, cancel, discard, confirm)`.
 ///
-/// A thin wrapper over [`renzora_ember::widgets::confirm_dialog`], which owns
+/// A thin wrapper over [`renzora_ui::widgets::confirm_dialog`], which owns
 /// the shape. This used to lay the overlay out itself, and the scene-conflict
 /// prompt then wrote the same forty lines again — sizing, padding and the
 /// button row being exactly the things that should not drift between two
@@ -137,7 +137,7 @@ fn spawn_prompt(
     body: String,
     confirm_label: &str,
 ) -> (Entity, Entity, Entity, Entity) {
-    let (root, buttons) = renzora_ember::widgets::confirm_dialog(
+    let (root, buttons) = renzora_ui::widgets::confirm_dialog(
         commands,
         fonts,
         "Unsaved Changes",
@@ -207,7 +207,7 @@ pub(crate) fn pending_exit_after_save(
     pending: Option<Res<PendingExitAfterSave>>,
     save_req: Option<Res<renzora_project_api::SaveSceneRequested>>,
     save_as_req: Option<Res<renzora_project_api::SaveAsSceneRequested>>,
-    tabs: Option<Res<renzora_ui::DocumentTabState>>,
+    tabs: Option<Res<renzora_shell_api::DocumentTabState>>,
     mut exit: MessageWriter<AppExit>,
     mut commands: Commands,
 ) {
@@ -264,7 +264,7 @@ pub(crate) struct CloseTabPromptCancel;
 /// out clean in the meantime, just close it.
 pub(crate) fn process_tab_close_request(
     req: Option<Res<TabCloseRequest>>,
-    state: Option<ResMut<renzora_ui::DocumentTabState>>,
+    state: Option<ResMut<renzora_shell_api::DocumentTabState>>,
     fonts: Option<Res<EmberFonts>>,
     open: Query<(), With<CloseTabPromptRoot>>,
     mut commands: Commands,
@@ -315,7 +315,7 @@ pub(crate) fn close_tab_prompt_buttons(
     discard: Query<&UiInteraction, (Changed<UiInteraction>, With<CloseTabPromptDiscard>)>,
     cancel: Query<&UiInteraction, (Changed<UiInteraction>, With<CloseTabPromptCancel>)>,
     roots: Query<(Entity, &CloseTabPromptRoot)>,
-    state: Option<ResMut<renzora_ui::DocumentTabState>>,
+    state: Option<ResMut<renzora_shell_api::DocumentTabState>>,
     mut commands: Commands,
 ) {
     let save = save.iter().any(|i| *i == UiInteraction::Pressed);
@@ -352,7 +352,7 @@ pub(crate) fn pending_close_after_save(
     pending: Option<Res<PendingCloseAfterSave>>,
     save_req: Option<Res<renzora_project_api::SaveSceneRequested>>,
     save_as_req: Option<Res<renzora_project_api::SaveAsSceneRequested>>,
-    state: Option<ResMut<renzora_ui::DocumentTabState>>,
+    state: Option<ResMut<renzora_shell_api::DocumentTabState>>,
     mut commands: Commands,
 ) {
     let Some(pending) = pending else { return };
@@ -450,7 +450,7 @@ pub(crate) struct SwitchPromptCancel;
 pub(crate) fn process_project_switch_request(
     req: Option<Res<ProjectSwitchRequest>>,
     external: Option<Res<renzora_project_api::RequestSwitchProject>>,
-    tabs: Option<Res<renzora_ui::DocumentTabState>>,
+    tabs: Option<Res<renzora_shell_api::DocumentTabState>>,
     fonts: Option<Res<EmberFonts>>,
     open: Query<(), With<SwitchPromptRoot>>,
     mut commands: Commands,
@@ -550,7 +550,7 @@ pub(crate) fn pending_switch_after_save(
     pending: Option<Res<PendingSwitchAfterSave>>,
     save_req: Option<Res<renzora_project_api::SaveSceneRequested>>,
     save_as_req: Option<Res<renzora_project_api::SaveAsSceneRequested>>,
-    tabs: Option<Res<renzora_ui::DocumentTabState>>,
+    tabs: Option<Res<renzora_shell_api::DocumentTabState>>,
     mut commands: Commands,
 ) {
     let Some(pending) = pending else { return };

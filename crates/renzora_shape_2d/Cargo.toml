@@ -5,11 +5,21 @@ edition = "2021"
 description = "Filled 2D shapes: rectangles, ellipses, regular polygons and free polygons drawn as 2D meshes, in a solid colour or a repeating texture. Runtime half; the Add Entity entries, the inspector card and the in-view point editing are in the nested renzora_shape_2d_editor crate."
 
 [dependencies]
+# The shape's data and outline geometry, in the UI contract; this crate is only
+# its renderer.
+renzora_ui_api = { path = "../api/renzora_ui_api" }
 renzora_project_api = { path = "../api/renzora_project_api" }
 # Node2d (what makes a shape a 2D node) and the pick outline the 2D picker reads.
 renzora_scene_api = { path = "../api/renzora_scene_api" }
+# A video player on a shape's entity fills it (`video.rs`); the contract only.
+renzora_video_api = { path = "../api/renzora_video_api" }
 bevy = { workspace = true }
-serde = { version = "1", features = ["derive"] }
+
+[features]
+# Shapes drawn in the 3D scene (`ShapeIn3d`, game UI on a world canvas in mesh
+# mode). Their material implements `bevy::pbr::Material`, which a 2D-only lean
+# export does not compile; `renzora_runtime`'s `render_3d` forwards this.
+render_3d = []
 
 [dev-dependencies]
 # tests/shaders.rs compiles shape2d.wesl against Bevy's own shader libraries

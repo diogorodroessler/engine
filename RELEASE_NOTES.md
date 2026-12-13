@@ -1,5 +1,328 @@
 # Renzora Engine `r1-alpha8`
 
+## 2026-12-11 20:09
+- perf(video): video frames are uploaded in the decoder's compact format and turned into colour on the GPU
+
+## 2026-12-11 19:50
+- perf(video): videos taller than 1080 rows are scaled down while they decode, with a Max Height setting to change it
+
+## 2026-12-11 19:36
+- perf(video): a video's frames are moved to the GPU instead of copied, much faster for 4K video
+
+## 2026-12-11 19:30
+- feat(editor): the Video Player's Bus is a dropdown of the project's mixer buses
+
+## 2026-12-11 19:24
+- fix(video): a video on a blockout plane shows once across instead of repeating with the plane's size
+
+## 2026-12-11 17:33
+- feat(video): a video's sound plays on a mixer bus in step with its picture, with its own volume and mute
+
+## 2026-12-11 17:20
+- feat(video): a video plays on a 3D mesh, or on one named material slot of a model such as a TV's screen
+- feat(editor): a Video Player inspector card, with a status line saying what is playing or why nothing is
+
+## 2026-12-11 17:07
+- fix(ui): a game UI picture or video sits inside its box's border and padding and keeps its proportions, as bevy_ui draws it
+
+## 2026-12-11 17:01
+- fix(engine): a scene with a playing video, or any image rewritten every frame, finishes loading instead of staying black
+
+## 2026-12-11 15:59
+- feat(video): a Video Player component plays video files with the platform's own decoders (Windows for now), shown on a sprite, a Shape 2D or a game UI `<video>`
+
+## 2026-12-11 14:40
+- feat(ui): `mix_blend_mode` in game UI blends a box with the UI under it, or with the game picture under it when it ends in `game`
+- feat(shapes): Shape 2D has a Blend mode (add, multiply, screen, darken, lighten, overlay, difference)
+
+## 2026-12-11 13:08
+- feat(ui): `border_style="dashed"` and `"dotted"` in game UI, and dashed or dotted strokes on Shape 2D
+
+## 2026-12-11 12:48
+- feat(ui): game UI draws each corner of a four-value `border_radius` on its own, and Shape 2D rectangles take per-corner `corners`
+
+## 2026-12-11 12:43
+- feat(ui): `shadow="inset ..."` casts a shadow inside a box, and Shape 2D's shadow has an Inset toggle
+
+## 2026-12-11 12:13
+- feat(ui): `backdrop_filter="blur(16px)"` turns a box into frosted glass over the game behind it
+
+## 2026-12-11 11:46
+- feat(ui): `filter="grayscale(1) brightness(0.6)"` greys or dims a box and everything inside it
+
+## 2026-12-11 11:41
+- feat(ui): `text_outline` strokes every letter and `text_gradient` fills text with a gradient
+
+## 2026-12-11 11:36
+- feat(ui): a box with a `shape` and `overflow="clip clip"` masks its children to that shape
+
+## 2026-12-11 11:24
+- fix(ui): a `<camera_view>` shows its camera's picture instead of staying blank when that camera is not the default one
+
+## 2026-12-11 11:16
+- fix(ui): a rounded box that clips its children cuts them to its rounded corners instead of square ones
+
+## 2026-12-11 10:59
+- fix(ui): `on_press="{prop}"` inside a component sends the event its caller names
+
+## 2026-12-11 10:56
+- fix(ui): an imported component is named after its file in the hierarchy instead of the markup in its slot
+
+## 2026-12-11 10:47
+- fix(ui): a scene UI element written as a component is saved with the scene and shows in the game
+- fix(ui): an icon or name written as `{prop}` inside a component takes the property's value
+- fix(ui): content written inside a component's slot draws in document order, so a label is no longer covered by a shape written before it
+
+## 2026-12-11 10:17
+- fix(ui): clicks reach UI on a 3D sign in a game with viewport stretch on
+- fix(ui): a box hidden by its `show` condition on a 3D sign no longer flashes its text in the corner for a frame
+
+## 2026-12-11 10:09
+- fix(ui): a `<range>` element reads `low` and `high` in its `min` and `max`, like the other number widgets
+
+## 2026-12-11 10:07
+- fix(ui): markdown `**bold**` text is drawn bold and `*italic*` text italic, not just in another colour
+- fix(editor): the pivot distance label no longer floats over a panel covering the viewport
+
+## 2026-12-11 10:04
+- fix(ui): a box hidden by its `show` condition no longer flashes its text in the corner for a frame
+
+## 2026-12-11 09:44
+- fix(ui): a mesh-mode world canvas lies flat on its panel instead of leaning further out toward the bottom
+- fix(editor): the viewport's pivot distance label is no longer saved into the open scene
+
+## 2026-12-11 01:04
+- fix(runtime): a 3D game with viewport stretch on renders its scene instead of a black screen
+
+## 2026-12-11 00:50
+- fix(ui): widget elements in a loaded scene no longer show their widget twice
+
+## 2026-12-11 00:36
+- feat(ui): the script actions `hui_spawn`, `hui_despawn`, `hui_hide` and `hui_show` are renamed `ui_spawn`, `ui_despawn`, `ui_hide` and `ui_show`
+- feat(ui): a `ui_toggle` script action hides a named box when it shows and shows it when hidden
+
+## 2026-12-11 00:32
+- fix(ui): text written inside a widget tag, such as `<badge>New</badge>`, now shows on the widget
+- fix(ui): list widgets accept their entries as `options`, like the choice widgets
+- fix(ui): text on a mesh-mode world canvas no longer rebuilds its glyphs every frame
+- fix(profiler): a profiler summary keeps its per-thread lists to the requested limit
+
+## 2026-12-11 00:10
+- fix(ui): UI particle effects on a mesh-mode world canvas sit on their own element instead of floating in front of the panel
+
+## 2026-12-10 23:22
+- feat(ui): UI particle effects play on a world canvas in mesh mode
+- feat(ui): `renzora::ui::shape::ShapeTexturePremultiplied` draws a premultiplied texture without dark edges
+
+## 2026-12-10 23:14
+- feat(ui): a world canvas has a Lit toggle that shades it by the scene's lights
+- fix(ui): text on a mesh-mode world canvas keeps its weight, letter spacing and wrapping, and a box laid over it hides it
+
+## 2026-12-10 22:20
+- feat(ui): a world canvas in mesh mode draws its UI with the same shapes as a screen canvas (corners, borders, gradients, pictures), sharp at any distance
+- feat(ui): `renzora::ui::shape::ShapeIn3d` draws a 2D shape in the 3D scene
+
+## 2026-12-10 21:50
+- fix(scripting): what a Rust script draws in its `Draw` hook shows on its canvas (it was cleared every frame)
+
+## 2026-12-10 21:41
+- fix(ui): a script on a UI Canvas draws on a `<canvas>` element inside it again
+- fix(ui): a `.html` template that does not load says so in the Console instead of leaving its canvas empty
+
+## 2026-12-10 21:20
+- refactor(ui): the editor no longer rewrites `.html` files when UI is edited; a live template is edited in its file, and edits aimed at its nodes say so in the Console
+
+## 2026-12-10 21:10
+- feat(2d): 2D shapes have an Arc kind (a pie slice, or a band of a ring), with Pie Slice and Arc in the Shape Library
+- refactor(ui): script drawing (`on_draw`) is drawn with 2D shapes, and the old UI shape widget components are removed
+
+## 2026-12-10 20:34
+- refactor(ui): the UI framework crate `renzora_ember` is renamed `renzora_ui` (and its editor crate `renzora_ui_editor`); scenes saved with the old name still load
+
+## 2026-12-10 20:23
+- fix(ui): a world-space canvas and a template draw free polygon outlines (`shape="polygon(...)"`) instead of a rectangle
+
+## 2026-12-10 19:49
+- feat(ui): a `.html` template given to a canvas is imported as UI elements in the scene, in the editor and in a game, including templates opened with `hui_spawn`
+- feat(ui): the canvas inspector's Template slot is now Import HTML, an undoable import, and the Convert to Entities button is gone
+
+## 2026-12-10 19:31
+- feat(ui): a world-space canvas shows the UI elements under it, so a canvas built in the editor can be switched to world space, and saved world canvases convert to elements on load
+
+## 2026-12-10 18:08
+- refactor(ui): the old game widget kit is removed (its widget data, style and theme components, their inspector entries and the unused `ui_set_*` script actions); game UI is built from markup
+- fix(ui): dragging a UI node to a new parent in the hierarchy no longer resets its position and size
+- feat(ui): UI nodes in the hierarchy show an icon for what they are (text, image, button, gauge and so on) instead of all showing a container
+
+## 2026-12-10 16:43
+- feat(ui): world-space UI canvases are drawn by the 2D shape renderer, with every shape a screen canvas has
+- feat(export): a game with game UI always keeps 2D rendering, which draws its UI
+- refactor(ui): the older game UI renderer is removed, along with the export's nine UI shape toggles
+
+## 2026-12-10 15:41
+- feat(ui): Bevy's editable text fields, with their selection, caret and placeholder, no longer keep a game UI canvas on the older renderer
+- feat(ui): a `<viewport>` camera view no longer keeps a game UI canvas on the older renderer
+- feat(ui): gauges, knobs, line charts, sparklines, waveforms, the colour picker and the curve editor are drawn by the 2D shape renderer
+- fix(ui): colour emoji in 2D-drawn game UI keep their own colours instead of taking the text colour
+
+## 2026-12-10 13:50
+- feat(ui): sliced, tiled, cropped, flipped and sprite-sheet images no longer keep a game UI canvas on the older renderer
+- feat(ui): the palette's shape widgets and script canvases are drawn by the 2D shape renderer
+- feat(2d): `ShapeTextureRegion` draws part of a shape's texture, flipped or nine-sliced
+
+## 2026-12-10 13:18
+- fix(ui): a UI template that does not parse is reported with its line number and the line itself, as plain text in the Console
+- refactor(ui): the markup loader and parser are split into modules by concern, and an unused per-widget style sheet is removed
+
+## 2026-12-10 12:14
+- refactor(ui): the HTML markup parser is part of `renzora_ember`, and the vendored `bevy_hui` crate is gone
+- refactor(editor): the editor's window-state types moved from `renzora_ui` into `renzora_shell_api`, and the `renzora_ui` crate is gone
+
+## 2026-12-10 11:48
+- refactor(ui): a new UI contract, `renzora_ui_api`, holds canvases, UI elements and 2D shapes; plugins reach shapes at `renzora::ui::shape` instead of `renzora::shape`
+
+## 2026-12-10 10:55
+- feat(ui): design tokens in `ui/tokens.toml`, usable in any UI attribute as `$name`, with per-theme overrides
+- feat(ui): `class="card"` and `text_style="$type.h1"` apply a named set of attributes kept in `ui/tokens.toml`
+- feat(ui): a component path starting with `./` or `../` counts from the folder of the template that uses it, including when a template is converted to scene entities
+
+## 2026-12-10 10:44
+- fix(ui): a shape with a hover glow is drawn at its own size, not stretched over the room kept for the glow
+- fix(ui): text written inside a component shows once, not twice, in a UI still built from its template
+- fix(ui): an unknown UI tag is reported in the Console with the tag it most likely meant
+- fix(ui): the Console says when a UI template cannot become scene entities, and why
+- fix(ui): a component whose file cannot be loaded says so in the Console instead of leaving its box silently empty
+- fix(ui): what is written inside a component is not lost when its template becomes scene entities
+- fix(ui): a switch, checkbox or toggle also starts on with `checked="true"` or `value="true"`
+- fix(inspector): the scene entity count includes game UI elements
+- fix(ui): a style prefix the parser does not know no longer applies its value all the time
+
+## 2026-12-09 20:57
+- fix(ui): game UI shapes no longer disappear from the viewport after pressing Play or switching to the Game tab and back
+
+## 2026-12-09 20:32
+- fix(ui): a particle effect's Scale in game UI now makes its particles bigger, not only spreads them out
+
+## 2026-12-09 19:29
+- feat(ui): particle effects in game UI, by dragging a `.vfx` onto the UI or with a `particles` attribute on any element
+- feat(particles): a 3D effect can be drawn flat by the 2D renderer
+
+## 2026-12-09 18:48
+- fix(ui): hovering a top-level UI group no longer outlines the full-screen root around it
+
+## 2026-12-09 13:55
+- fix(ui): hovering or clicking between a UI group's children now picks the group instead of the background behind it
+
+## 2026-12-09 12:55
+- fix(2d): a shape's halfway dots now show a resize cursor, and the Add Point tool a crosshair on the outline
+
+## 2026-12-09 12:47
+- fix(ui): the viewport toolbar's point tools start editing a UI element's outline, and none shows as active until they do
+- fix(ui): undoing or cancelling a UI element's shape edit no longer leaves a stray selection frame at the 2D view's origin
+
+## 2026-12-09 12:35
+- feat(ui): a ✓ and ✕ bar above a UI element's outline while editing its points keeps or cancels the edits
+- fix(ui): hover outlines no longer light up round a UI element and its children while its points are being edited
+
+## 2026-12-09 12:27
+- feat(ui): a UI element's points show only after Edit Points, with its selection box hidden until editing ends
+- feat(ui): finishing a UI element's point edits fits its box to the outline
+
+## 2026-12-09 11:42
+- feat(ui): a UI element's shape is a Shape 2D card in the Inspector, and its points can be dragged, added and curved in the 2D view
+- feat(ui): `shape="ellipse"` and `shape="polygon(...)"` (CSS clip-path points) for UI boxes
+
+## 2026-12-09 11:09
+- fix(2d): a shape changed late in the frame, such as a game UI box after a zoom step, now redraws that frame instead of the next
+
+## 2026-12-09 09:23
+- fix(editor): zooming the 2D view no longer flashes an oversized copy of the game UI for a frame
+
+## 2026-12-08 22:41
+- fix(ui): two-value `padding`, `margin`, `border` and `border_radius` follow CSS order (vertical, then horizontal), so the bundled templates' buttons are no longer tall and narrow
+- fix(editor): moving a UI element no longer replays its entrance animation
+- fix(editor): game UI text stays sharp when the 2D view is zoomed in
+- fix(editor): a UI element named like its own text (`welcome` around `WELCOME`) keeps its name when imported
+
+## 2026-12-08 22:23
+- fix(ui): text in a UI template decodes HTML entities such as `&amp;` and `&lt;` instead of showing them as written
+- fix(editor): two-value padding, margin and corner radius typed in the Inspector no longer flip when the UI rebuilds
+
+## 2026-12-08 21:49
+- feat(editor): a Game UI button on the viewport toolbar (`Ctrl+U`) shows or hides game UI in both the 2D and 3D views
+- fix(editor): game UI in the 2D view no longer jumps for a frame when zooming
+
+## 2026-12-08 21:26
+- feat(editor): in the 2D view, game UI sits inside the game window's outline and pans and zooms with the scene
+
+## 2026-12-08 14:58
+- feat(ui): screen game UI is drawn by the 2D shape renderer, so its boxes have smooth edges, multi-colour gradients and several shadows
+- feat(api): `renzora::shape` adds `ShapeTexture`, `ShapeClip`, `ShapeBuildSet` and `ShapeRenderer`
+- fix(2d): parallax backgrounds follow the game camera rather than a UI overlay camera
+
+## 2026-12-08 13:58
+- feat(2d): 2D shapes have smooth edges at any zoom
+- feat(2d): 2D shapes gain Star, Skew and Chamfer kinds, and a Turn for regular polygons
+- feat(2d): 2D shape gradients can be conic and have several colours, and a stroke can have its own gradient
+- feat(2d): a 2D shape can have several drop shadows
+- feat(api): `renzora::shape` gives scripts and plugins the 2D shape component
+
+## 2026-12-08 13:23
+- fix(ui): opening a scene whose canvas has a UI template no longer shows the UI twice, side by side
+
+## 2026-12-08 13:00
+- feat(ui): game UI elements can play animations with `animate`, `hover:animate` and `pressed:animate`, from 24 built-in presets
+- feat(ui): `hover:` and `pressed:` can now scale, lift, rotate, fade and glow an element, and change a text's colour
+- feat(ui): game UI text takes a font family with weight, style and width, plus letter spacing, line height, case and wrapping
+- feat(ui): `opacity` fades a game UI element and everything inside it
+- feat(ui): gradients take colour stop positions and a `conic` kind, and `shadow` takes several shadows
+- feat(ui): `<camera_view camera="...">` shows a scene camera's live picture inside the game UI
+- feat(editor): the Inspector shows Typography and Effects sections for game UI elements
+- fix(editor): dropping an element from the UI palette onto an empty canvas adds it
+
+## 2026-12-08 12:35
+- fix(ui): a `font="..."` on a UI text is used instead of being ignored
+
+## 2026-12-08 12:19
+- fix(ui): game UI text is no longer resized or restyled by the editor's own font settings
+
+## 2026-12-08 11:56
+- fix(ui): scene UI paints in the order it is written, so a backdrop no longer covers what follows it
+- fix(ui): a widget dragged from the UI Widgets panel onto an empty canvas is added to it
+- fix(ui): gradient-filled and shaped UI elements can be clicked to select them in the viewport
+- fix(ui): Inspector edits to a scene UI element's text, font size and colours are kept when the scene is saved
+
+## 2026-12-08 11:37
+- feat(ui): a scene opened with UI Template canvases turns them into scene UI
+- feat(ui): a `<for>` list works in scene UI, repeating its elements per group member in the game
+- feat(ui): `hui_spawn` and `hui_despawn` open and close UI prefabs as well as templates
+- fix(ui): converted template text that used a `<property>` is no longer named after the placeholder
+
+## 2026-12-08 11:22
+- fix(ui): UI changed while the viewport was hidden behind another tab is drawn when the viewport comes back
+
+## 2026-12-08 10:58
+- feat(ui): a canvas's scene UI opens as HTML in the code editor, and saving it updates the scene
+- feat(ui): Export HTML writes a canvas's scene UI to a template file
+
+## 2026-12-08 10:14
+- feat(ui): game UI is selected, moved, resized and turned right in the Scene viewport, over the scene
+- refactor(ui): the UI Editor panel and UI workspace are gone, and UI Widgets is a tab behind the Hierarchy
+
+## 2026-12-08 09:56
+- feat(2d): the Shapes panel has a 2D tab of shapes to drag into the 2D view
+- fix(ui): changing a UI element's Position in the inspector is kept
+
+## 2026-12-08 09:27
+- feat(ui): game UI elements can be scene entities, saved with the scene and edited in the hierarchy and inspector
+- feat(ui): Convert to Entities turns a canvas's UI template into elements in the scene
+- fix(ui): moving, resizing or turning a scene UI element in the UI Editor is kept and can be undone
+
+## 2026-12-08 08:31
+- feat(ui): game UI boxes can be hexagons, diamonds, octagons, stars, polygons, cut-corner panels and slanted tabs with `shape="..."`
+- feat(ui): game UI boxes take `glow`, `border_gradient`, `rotate` and `scale`, and shaped images crop to their shape
+- fix(ui): `overflow`, `zindex`, `global_zindex`, `outline` and `text_shadow` in game UI templates now take effect
+
 ## 2026-12-08 07:56
 - fix(editor): number fields with only a lower or upper limit drag by small steps everywhere instead of jumping by huge amounts
 

@@ -167,6 +167,17 @@ pub struct ViewportCursorRequest(pub Option<bevy::window::SystemCursorIcon>);
 #[derive(Resource, Default)]
 pub struct DropCursorRequest(pub Option<bevy::window::SystemCursorIcon>);
 
+/// Whether the asset being dragged over the viewport would drop into the game
+/// UI under the pointer rather than into the scene: a particle effect over a
+/// UI element becomes an element of that UI.
+///
+/// Set by the UI editor on every frame a drag is in flight, and left as it
+/// was once the drag ends, so the release frame still reads what the last
+/// hovered frame decided. The viewport's own drop leaves a claimed drop
+/// alone; without that both would take it, and one drop made two effects.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssetDropClaimedByUi(pub bool);
+
 /// Active 2D rubber-band selection: `(start, current)` in WINDOW pixels.
 /// Written by the 2D picker while a left-drag that started on empty space is
 /// in flight; drawn by the 2D viewport overlay. `None` when no band is
@@ -193,9 +204,10 @@ pub struct Guides2d {
 #[derive(Resource, Default)]
 pub struct GuideHover2d(pub bool);
 
-/// Whether a 2D overlay other than the guides has the pointer: a handle a
-/// press there would drag, such as a camera's limits edge or a shape's point.
-/// The 2D picker leaves such a press alone, as it does for a guide.
+/// Whether an overlay other than the guides has the pointer: a handle a press
+/// there would drag, such as a camera's limits edge or a shape's point, or the
+/// game UI drawn over the scene, which is edited in place. The 2D picker
+/// leaves such a press alone, as it does for a guide, and so does the 3D one.
 ///
 /// Kept per owner, by name, because each owner sets its own state every frame:
 /// with one shared bool, the camera limits writing "not mine" every frame
@@ -366,10 +378,57 @@ pub const RENDER_SCALE_BLIT_LAYER: usize = 30;
 /// [`RENDER_SCALE_BLIT_LAYER`] so the two present passes never collide.
 pub const VIEWPORT_STRETCH_BLIT_LAYER: usize = 31;
 
+/// Where viewport stretch shows the game in the window, while it is on.
+///
+/// Stretching renders the game cameras into an image of the project's
+/// `[viewport]` size and draws that image scaled into the window, letterboxed
+/// as the aspect mode says. A window cursor is then not a position in those
+/// cameras' pixels, and a ray cast from it lands somewhere else: a click on a
+/// sign in the 3D scene missed it whenever the window and the viewport sizes
+/// differed, as they always do in the editor's Game panel. Anything that
+/// turns the window cursor into a game camera's view goes through
+/// [`StretchedView::window_to_view`]. Written by the runtime; absent when
+/// stretching is off.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct StretchedView {
+    /// The image the game cameras draw into, in its own pixels.
+    pub size: UVec2,
+    /// Where that image is drawn, in window (logical) pixels.
+    pub rect: Rect,
+}
+
+impl StretchedView {
+    /// A window cursor as a position in the game cameras' pixels, or `None`
+    /// over the letterbox bars.
+    pub fn window_to_view(&self, cursor: Vec2) -> Option<Vec2> {
+        let shown = self.rect.size();
+        if shown.x <= 0.0 || shown.y <= 0.0 || !self.rect.contains(cursor) {
+            return None;
+        }
+        Some((cursor - self.rect.min) / shown * self.size.as_vec2())
+    }
+}
+
+/// The first of the layers game UI is drawn on when it draws as 2D (shapes,
+/// text, images, and the particles inside it): one per camera the UI is laid
+/// over, up to [`GAME_UI_DRAW_LAYER_COUNT`], so UI laid over one camera never
+/// shows in another's picture.
+pub const GAME_UI_DRAW_LAYER_BASE: usize = 40;
+/// How many cameras game UI can be drawn over at once as 2D.
+pub const GAME_UI_DRAW_LAYER_COUNT: usize = 8;
+/// The first of the layers the particle effects on world canvases in mesh
+/// mode play on, one per element with an effect, each drawn by a camera of
+/// its own into a picture that lies on the canvas just above the element. Up
+/// to [`SIGN_PARTICLE_LAYER_COUNT`] such elements show their effects at once.
+pub const SIGN_PARTICLE_LAYER_BASE: usize = GAME_UI_DRAW_LAYER_BASE + GAME_UI_DRAW_LAYER_COUNT;
+/// How many elements on world canvases in mesh mode can show particle effects
+/// at once, across every such canvas.
+pub const SIGN_PARTICLE_LAYER_COUNT: usize = 16;
+
 // Layer 0 is the scene and layer 1 the shared world-space overlays; 20..23 are
 // the per-slot 2D grids and 24..27 the per-slot 3D gizmos (the two `_BASE`
-// constants above, one each per `VIEWPORT_COUNT` slot). That leaves 2, 3, 4, 5,
-// 28 and 29 free for the next rig.
+// constants above, one each per `VIEWPORT_COUNT` slot), and 40..47 game UI.
+// That leaves 2, 3, 4, 5, 28 and 29 free for the next rig.
 
 /// Per-slot state for one editor viewport: its render-target image, panel rect,
 /// and its own orbit camera (focus / distance / yaw / pitch).
@@ -1284,6 +1343,9 @@ pub struct ViewportSettings {
     /// On by default: a HUD is part of the scene and you usually want it where
     /// you are placing things. Off is for when it is in the way, which a
     /// fullscreen menu over the level you are editing reliably is.
+    ///
+    /// One switch for the 2D and 3D views alike: hiding the UI is about the
+    /// scene you are working on, not about which way you are looking at it.
     pub show_game_ui: bool,
     /// Toggle for in-viewport entity name labels (drawn with Bevy's stroke-font
     /// text gizmos above each named scene entity). Off by default to avoid
@@ -1842,6 +1904,19 @@ pub struct EditorPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 1280x720 game shown letterboxed in a 1600x1000 window: the window
+    /// cursor maps into the game's pixels, and the bars map to nothing.
+    #[test]
+    fn a_window_cursor_maps_into_the_stretched_view() {
+        let view = StretchedView {
+            size: UVec2::new(1280, 720),
+            rect: Rect::from_center_size(Vec2::new(800.0, 500.0), Vec2::new(1600.0, 900.0)),
+        };
+        assert_eq!(view.window_to_view(Vec2::new(800.0, 500.0)), Some(Vec2::new(640.0, 360.0)));
+        assert_eq!(view.window_to_view(Vec2::new(0.0, 50.0)), Some(Vec2::ZERO));
+        assert_eq!(view.window_to_view(Vec2::new(800.0, 20.0)), None);
+    }
 
     fn nondefault_viewport() -> ViewportSettings {
         // Touch every field so the round-trip really exercises the

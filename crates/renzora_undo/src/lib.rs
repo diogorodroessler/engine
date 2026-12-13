@@ -41,7 +41,7 @@ pub use duplicate::duplicate_entities_with_undo;
 /// Flip the active document tab's `is_modified` flag so the Save button
 /// enables. The save handlers in `renzora_scene` clear it back to false.
 fn mark_active_scene_tab_modified(world: &mut World) {
-    if let Some(mut tabs) = world.get_resource_mut::<renzora_ui::DocumentTabState>() {
+    if let Some(mut tabs) = world.get_resource_mut::<renzora_shell_api::DocumentTabState>() {
         let active = tabs.active_tab;
         if let Some(tab) = tabs.tabs.get_mut(active) {
             if !tab.is_modified {
@@ -82,8 +82,8 @@ impl Plugin for UndoPlugin {
             .add_systems(
                 Update,
                 route_undo_context.run_if(
-                    resource_changed_or_removed::<renzora_ui::EditorContext>
-                        .or_eager(resource_changed_or_removed::<renzora_ember::dock::FocusedPanel>)
+                    resource_changed_or_removed::<renzora_shell_api::EditorContext>
+                        .or_eager(resource_changed_or_removed::<renzora_ui::dock::FocusedPanel>)
                         .or_eager(resource_changed::<UndoStacks>),
                 ),
             )
@@ -175,11 +175,11 @@ fn seal_gesture(world: &mut World) {
 /// off `EditorContext`, a stale focus id can never send edits to the wrong
 /// stack.
 fn route_undo_context(
-    editor_ctx: Option<Res<renzora_ui::EditorContext>>,
-    focused: Option<Res<renzora_ember::dock::FocusedPanel>>,
+    editor_ctx: Option<Res<renzora_shell_api::EditorContext>>,
+    focused: Option<Res<renzora_ui::dock::FocusedPanel>>,
     mut stacks: ResMut<UndoStacks>,
 ) {
-    use renzora_ui::{DocTabKind, EditorContext};
+    use renzora_shell_api::{DocTabKind, EditorContext};
     let from_ctx = match editor_ctx.as_deref() {
         Some(EditorContext::Asset { path, kind }) => match kind {
             DocTabKind::Material => UndoContext::MaterialGraph(path.clone()),
@@ -231,7 +231,8 @@ fn shortcut_input(
 /// it; this wrapper adds the two things that cannot live there.
 ///
 /// [`UndoExhausted`] is a message defined in this crate and read by the editor,
-/// and the document-tab write needs `renzora_ui`. The contract-crate half
+/// and a plugin recording an edit should not have to know document tabs exist.
+/// The contract-crate half
 /// instead sets `UndoStacks::scene_edited`, which [`drain_scene_edited`] turns
 /// into the same tab write one frame later — the arrangement `record` has used
 /// since it started being called from plugins.
@@ -259,8 +260,7 @@ pub fn redo_once(world: &mut World) {
 /// Drain the flag [`renzora_shell_api::undo::record`] sets on a `Scene` edit into the
 /// active document tab.
 ///
-/// The contract crate cannot reach `renzora_ui::DocumentTabState`, and a plugin
-/// recording an edit should not have to know a document tab exists — so `record`
+/// A plugin recording an edit should not have to know a document tab exists, so `record`
 /// leaves a bool and this runs one frame later to act on it. The only visible
 /// difference from doing it inline is that the Save button enables on the next
 /// frame rather than the same one.
@@ -840,38 +840,16 @@ pub fn delete_entities_with_undo(world: &mut World, entities: &[Entity]) {
 pub fn delete_entities_with_undo_reselect(world: &mut World, entities: &[Entity]) {
     use renzora_editor_framework::HierarchyOrder;
 
-    // Markup nodes are deleted from the `.html`, not from the world. Despawning
-    // one only removes it until the next rebuild — and a rebuild is exactly what
-    // the next insert or move triggers, so deleting and then editing brought
-    // every deleted node back. Handled here rather than at each Delete call site
-    // so the keypress, the context menu and anything else all agree.
-    //
-    // Not undoable: the file is the record, the same as for a move or an insert.
-    //
-    // One markup node per delete. Each removal rewrites the file, but the parsed
-    // template in memory is only replaced when the reload lands — so a second
-    // cut in the same call would be computed against spans that have already
-    // moved, and would take out the wrong bytes. Better to remove one and say so
-    // than to corrupt the template.
-    let is_markup = |w: &World, e: Entity| {
-        w.get::<renzora_ember::markup::provenance::MarkupSource>(e)
-            .is_some()
-    };
-    let markup: Vec<Entity> = entities.iter().copied().filter(|e| is_markup(world, *e)).collect();
+    // A live template's node is rebuilt from its `.html` on the next load, so
+    // despawning it would only hide it until then. It is deleted in its file;
+    // the user is told so, and the rest of the selection is deleted as usual.
+    // Handled here rather than at each Delete call site so the keypress, the
+    // context menu and anything else all agree.
     let entities: Vec<Entity> = entities
         .iter()
         .copied()
-        .filter(|e| !is_markup(world, *e))
+        .filter(|e| !renzora_ui::markup::edit::refuse_live_template_edit(world, *e))
         .collect();
-    if let Some(first) = markup.first() {
-        renzora_ember::markup::writeback::remove_node_in_markup(world, *first);
-        if markup.len() > 1 {
-            warn!(
-                "ui delete: removed one node; {} more were skipped — delete them one at a time so each edit sees the current file",
-                markup.len() - 1
-            );
-        }
-    }
     if entities.is_empty() {
         return;
     }
@@ -1066,20 +1044,22 @@ impl<C: Component + Clone> UndoCommand for ComponentChangeCmd<C> {
 /// redo brings them back from a snapshot taken now. The mirror of
 /// [`delete_entities_with_undo`]. Selection follows, as it does for delete.
 pub fn record_spawned(world: &mut World, roots: &[Entity], label: &str) {
+    let Some(cmd) = spawned_cmd(world, roots, label) else { return };
+    let ctx = active_context(world);
+    record(world, ctx.clone(), Box::new(cmd));
+    seal(world, &ctx);
+}
+
+/// The command [`record_spawned`] records, for an action that creates entities
+/// as one part of a larger step and records a [`CompoundCmd`] of its own.
+/// `None` when none of `roots` is alive.
+pub fn spawned_cmd(world: &mut World, roots: &[Entity], label: &str) -> Option<SpawnedEntitiesCmd> {
     let roots: Vec<Entity> = roots.iter().copied().filter(|e| world.get_entity(*e).is_ok()).collect();
     if roots.is_empty() {
-        return;
+        return None;
     }
-    let Some(snapshot) = renzora_engine::scene_io::snapshot_entity_subtrees(world, &roots) else {
-        return;
-    };
-    let ctx = active_context(world);
-    record(
-        world,
-        ctx.clone(),
-        Box::new(SpawnedEntitiesCmd { label: label.to_string(), snapshot, orig_roots: roots.clone(), live_roots: roots }),
-    );
-    seal(world, &ctx);
+    let snapshot = renzora_engine::scene_io::snapshot_entity_subtrees(world, &roots)?;
+    Some(SpawnedEntitiesCmd { label: label.to_string(), snapshot, orig_roots: roots.clone(), live_roots: roots })
 }
 
 /// Undo command for [`record_spawned`]: a [`DeleteEntitiesCmd`] run backwards.

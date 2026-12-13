@@ -1,20 +1,30 @@
 //! The Shape 2D card: what the shape is, its fill, and its gradient, stroke,
 //! glow and drop shadow, each a group whose rows show only while it is on.
+//!
+//! On a UI element the shape is only the outline its box is painted in (see
+//! `ShapeOutlineOnly`): the card keeps the kind, its corners and cuts, and the
+//! points, and hides the paint and the size, which the box decides.
 
 use bevy::prelude::*;
 use renzora_editor_api::{FieldDef, FieldType, FieldValue, InspectorEntry};
 use renzora_physics_api::physics::{CollisionShapeData, CollisionShapeType};
-use renzora_shape_2d::{GradientKind, PointMode, Shape2d, Shape2dKind, StrokeAlign};
+use renzora_shape_2d::{
+    GradientKind, PointMode, Shape2d, Shape2dKind, ShapeBlend, ShapeOutlineOnly, ShapePointsEditing, StrokeAlign,
+};
 
 use crate::edit::ShapePointSelection;
 
-const KINDS: &[&str] = &["Rectangle", "Ellipse", "Regular Polygon", "Polygon"];
+const KINDS: &[&str] = &["Rectangle", "Ellipse", "Regular Polygon", "Star", "Skew", "Chamfer", "Arc", "Polygon"];
 
-fn kind_label(kind: Shape2dKind) -> &'static str {
+pub(crate) fn kind_label(kind: Shape2dKind) -> &'static str {
     match kind {
         Shape2dKind::Rectangle => "Rectangle",
         Shape2dKind::Ellipse => "Ellipse",
         Shape2dKind::RegularPolygon => "Regular Polygon",
+        Shape2dKind::Star => "Star",
+        Shape2dKind::Skew => "Skew",
+        Shape2dKind::Chamfer => "Chamfer",
+        Shape2dKind::Arc => "Arc",
         Shape2dKind::Polygon => "Polygon",
     }
 }
@@ -23,12 +33,7 @@ fn kind_label(kind: Shape2dKind) -> &'static str {
 /// made a polygon keeps its outline as points, and a polygon made anything
 /// else keeps the size of its bounds.
 fn set_kind(shape: &mut Shape2d, label: &str) {
-    let kind = match label {
-        "Ellipse" => Shape2dKind::Ellipse,
-        "Regular Polygon" => Shape2dKind::RegularPolygon,
-        "Polygon" => Shape2dKind::Polygon,
-        _ => Shape2dKind::Rectangle,
-    };
+    let kind = Shape2dKind::ALL.into_iter().find(|k| kind_label(*k) == label).unwrap_or_default();
     if kind == shape.kind {
         return;
     }
@@ -44,6 +49,24 @@ fn set_kind(shape: &mut Shape2d, label: &str) {
     shape.kind = kind;
 }
 
+/// The shape, when this card paints it. A shape that is only an outline (a UI
+/// element's, see `ShapeOutlineOnly`) is painted by its owner and sized by it,
+/// so the rows for its fill, texture, effects and size read `None` and hide.
+fn painted(world: &World, entity: Entity) -> Option<&Shape2d> {
+    if world.get::<ShapeOutlineOnly>(entity).is_some() {
+        return None;
+    }
+    world.get::<Shape2d>(entity)
+}
+
+/// A group of paint rows, hidden whole on an outline-only shape.
+fn paint_group(name: &'static str, fields: Vec<FieldDef>) -> FieldDef {
+    FieldDef {
+        get_fn: |world, entity| painted(world, entity).map(|_| FieldValue::ReadOnly(String::new())),
+        ..FieldDef::group(name, fields)
+    }
+}
+
 /// One number of the shape, by a getter and setter. `$show` hides the row for
 /// the kinds it means nothing to (a polygon has no width to type in).
 ///
@@ -52,7 +75,19 @@ fn set_kind(shape: &mut Shape2d, label: &str) {
 /// that range, so it is only for a genuinely bounded value like opacity: given
 /// 0 to 10000 a slider moves tens of units a pixel, and given f32::MIN to MAX
 /// it jumps straight to infinity. Lower limits live in the setter instead.
+///
+/// Written `float!(paint "Name", ...)`, the row is a paint row: hidden on an
+/// outline-only shape (see [`painted`]).
 macro_rules! float {
+    (paint $name:literal, $speed:expr, $min:expr, $max:expr, |$f:ident| $show:expr, $get:expr, |$g:ident, $v:ident| $set:expr) => {
+        FieldDef {
+            get_fn: |world, entity| {
+                let $f = painted(world, entity)?;
+                ($show).then(|| FieldValue::Float($get))
+            },
+            ..float!($name, $speed, $min, $max, |$f| $show, $get, |$g, $v| $set)
+        }
+    };
     ($name:literal, $speed:expr, |$f:ident| $show:expr, $get:expr, |$g:ident, $v:ident| $set:expr) => {
         float!($name, $speed, 0.0, 0.0, |$f| $show, $get, |$g, $v| $set)
     };
@@ -109,14 +144,20 @@ macro_rules! toggle {
     };
 }
 
-const GRADIENTS: &[&str] = &["None", "Linear", "Radial"];
+const GRADIENTS: &[&str] = &["None", "Linear", "Radial", "Conic"];
 const ALIGNS: &[&str] = &["Inside", "Center", "Outside"];
+
+/// `ShapeBlend::label` for each mode. Overlay and Difference need a backdrop
+/// and draw normally without one (see `ShapeBlend`); listed all the same, so
+/// a mode set from a script shows as what it is.
+const BLENDS: &[&str] = &["Normal", "Add", "Multiply", "Screen", "Darken", "Lighten", "Overlay", "Difference"];
 
 fn gradient_label(kind: GradientKind) -> &'static str {
     match kind {
         GradientKind::None => "None",
         GradientKind::Linear => "Linear",
         GradientKind::Radial => "Radial",
+        GradientKind::Conic => "Conic",
     }
 }
 
@@ -131,7 +172,7 @@ fn align_label(align: StrokeAlign) -> &'static str {
 /// The rows for a shape's fill gradient, stroke, glow and drop shadow.
 fn effect_rows() -> Vec<FieldDef> {
     vec![
-        FieldDef::group(
+        paint_group(
             "Gradient",
             vec![
                 FieldDef {
@@ -145,21 +186,50 @@ fn effect_rows() -> Vec<FieldDef> {
                             s.gradient.kind = match label.as_str() {
                                 "Linear" => GradientKind::Linear,
                                 "Radial" => GradientKind::Radial,
+                                "Conic" => GradientKind::Conic,
                                 _ => GradientKind::None,
                             };
                         }
                     },
                 },
-                color!("End Color", |s| s.gradient.kind != GradientKind::None, s.gradient.end_color, |s, c| s.gradient.end_color = c),
-                float!("Angle", 1.0, |s| s.gradient.kind == GradientKind::Linear, s.gradient.angle, |s, v| s.gradient.angle = v),
+                // A gradient with its own stops (made by a UI import) shows
+                // how many; the two-colour form edits its end colour here.
+                FieldDef {
+                    name: "Stops",
+                    field_type: FieldType::ReadOnly,
+                    get_fn: |world, entity| {
+                        let s = world.get::<Shape2d>(entity)?;
+                        (s.gradient.kind != GradientKind::None && !s.gradient.stops.is_empty())
+                            .then(|| FieldValue::ReadOnly(format!("{} colours", s.gradient.stops.len())))
+                    },
+                    set_fn: |_, _, _| {},
+                },
+                color!(
+                    "End Color",
+                    |s| s.gradient.kind != GradientKind::None && s.gradient.stops.is_empty(),
+                    s.gradient.end_color,
+                    |s, c| s.gradient.end_color = c
+                ),
+                float!(
+                    "Angle",
+                    1.0,
+                    |s| matches!(s.gradient.kind, GradientKind::Linear | GradientKind::Conic),
+                    s.gradient.angle,
+                    |s, v| s.gradient.angle = v
+                ),
             ],
         ),
-        FieldDef::group(
+        paint_group(
             "Stroke",
             vec![
                 toggle!("Enabled", |s: &Shape2d| s.stroke.enabled, |s, v| s.stroke.enabled = v),
                 float!("Width", 0.25, |s| s.stroke.enabled, s.stroke.width, |s, v| s.stroke.width = v.max(0.0)),
                 color!("Color", |s| s.stroke.enabled, s.stroke.color, |s, c| s.stroke.color = c),
+                // A gap above 0 breaks the line into dashes; round ends with no
+                // dash make dots.
+                float!("Dash", 0.5, |s| s.stroke.enabled, s.stroke.dash, |s, v| s.stroke.dash = v.max(0.0)),
+                float!("Gap", 0.5, |s| s.stroke.enabled, s.stroke.gap, |s, v| s.stroke.gap = v.max(0.0)),
+                toggle!("Round Ends", |s: &Shape2d| s.stroke.round_dashes, |s, v| s.stroke.round_dashes = v),
                 FieldDef {
                     name: "Align",
                     field_type: FieldType::Enum { options: ALIGNS },
@@ -179,7 +249,7 @@ fn effect_rows() -> Vec<FieldDef> {
                 },
             ],
         ),
-        FieldDef::group(
+        paint_group(
             "Glow",
             vec![
                 toggle!("Enabled", |s: &Shape2d| s.glow.enabled, |s, v| s.glow.enabled = v),
@@ -187,10 +257,12 @@ fn effect_rows() -> Vec<FieldDef> {
                 color!("Color", |s| s.glow.enabled, s.glow.color, |s, c| s.glow.color = c),
             ],
         ),
-        FieldDef::group(
+        paint_group(
             "Shadow",
             vec![
                 toggle!("Enabled", |s: &Shape2d| s.shadow.enabled, |s, v| s.shadow.enabled = v),
+                // Cast inside the shape, for a well or a pressed button.
+                toggle!("Inset", |s: &Shape2d| s.shadow.inset, |s, v| s.shadow.inset = v),
                 float!("Offset X", 0.5, |s| s.shadow.enabled, s.shadow.offset.x, |s, v| s.shadow.offset.x = v),
                 float!("Offset Y", 0.5, |s| s.shadow.enabled, s.shadow.offset.y, |s, v| s.shadow.offset.y = v),
                 float!("Blur", 0.5, |s| s.shadow.enabled, s.shadow.blur, |s, v| s.shadow.blur = v.max(0.0)),
@@ -290,14 +362,15 @@ pub(crate) fn entry() -> InspectorEntry {
                     }
                 },
             },
-            float!("Width", 1.0, |s| s.kind != Shape2dKind::Polygon, s.size.x, |s, v| s.size.x = v.max(1.0)),
-            float!("Height", 1.0, |s| s.kind != Shape2dKind::Polygon, s.size.y, |s, v| s.size.y = v.max(1.0)),
+            float!(paint "Width", 1.0, 0.0, 0.0, |s| s.kind != Shape2dKind::Polygon, s.size.x, |s, v| s.size.x = v.max(1.0)),
+            float!(paint "Height", 1.0, 0.0, 0.0, |s| s.kind != Shape2dKind::Polygon, s.size.y, |s, v| s.size.y = v.max(1.0)),
             FieldDef {
                 name: "Sides",
                 field_type: FieldType::Int { min: 3.0, max: 64.0 },
                 get_fn: |world, entity| {
                     let s = world.get::<Shape2d>(entity)?;
-                    (s.kind == Shape2dKind::RegularPolygon).then_some(FieldValue::Float(s.sides as f32))
+                    matches!(s.kind, Shape2dKind::RegularPolygon | Shape2dKind::Star)
+                        .then_some(FieldValue::Float(s.sides as f32))
                 },
                 set_fn: |world, entity, val| {
                     if let (FieldValue::Float(v), Some(mut s)) = (val, world.get_mut::<Shape2d>(entity)) {
@@ -306,9 +379,55 @@ pub(crate) fn entry() -> InspectorEntry {
                 },
             },
             float!(
+                "Depth",
+                0.01,
+                0.0,
+                1.0,
+                |s| s.kind == Shape2dKind::Star,
+                s.star_depth,
+                |s, v| s.star_depth = v.clamp(0.0, 1.0)
+            ),
+            float!(
+                "Turn",
+                1.0,
+                |s| matches!(s.kind, Shape2dKind::RegularPolygon | Shape2dKind::Star),
+                s.angle,
+                |s, v| s.angle = v
+            ),
+            float!("Lean", 0.5, |s| s.kind == Shape2dKind::Skew, s.skew, |s, v| s.skew = v.clamp(-80.0, 80.0)),
+            float!("Cut Top Left", 0.5, |s| s.kind == Shape2dKind::Chamfer, s.chamfer.x, |s, v| s.chamfer.x = v.max(0.0)),
+            float!("Cut Top Right", 0.5, |s| s.kind == Shape2dKind::Chamfer, s.chamfer.y, |s, v| s.chamfer.y = v.max(0.0)),
+            float!(
+                "Cut Bottom Right",
+                0.5,
+                |s| s.kind == Shape2dKind::Chamfer,
+                s.chamfer.z,
+                |s, v| s.chamfer.z = v.max(0.0)
+            ),
+            float!("Cut Bottom Left", 0.5, |s| s.kind == Shape2dKind::Chamfer, s.chamfer.w, |s, v| s.chamfer.w = v.max(0.0)),
+            float!("Start", 1.0, |s| s.kind == Shape2dKind::Arc, s.arc_start, |s, v| s.arc_start = v),
+            float!(
+                "Sweep",
+                1.0,
+                0.0,
+                360.0,
+                |s| s.kind == Shape2dKind::Arc,
+                s.arc_sweep,
+                |s, v| s.arc_sweep = v.clamp(0.0, 360.0)
+            ),
+            float!(
+                "Hollow",
+                0.01,
+                0.0,
+                0.99,
+                |s| s.kind == Shape2dKind::Arc,
+                s.arc_inner,
+                |s, v| s.arc_inner = v.clamp(0.0, 0.99)
+            ),
+            float!(
                 "Corner Radius",
                 0.5,
-                |s| matches!(s.kind, Shape2dKind::Rectangle | Shape2dKind::RegularPolygon),
+                |s| !matches!(s.kind, Shape2dKind::Ellipse | Shape2dKind::Polygon | Shape2dKind::Arc),
                 s.corner_radius,
                 |s, v| s.corner_radius = v.max(0.0)
             ),
@@ -319,8 +438,15 @@ pub(crate) fn entry() -> InspectorEntry {
                 field_type: FieldType::ReadOnly,
                 get_fn: |world, entity| {
                     let s = world.get::<Shape2d>(entity)?;
-                    (s.kind == Shape2dKind::Polygon)
-                        .then(|| FieldValue::ReadOnly(format!("{}, dragged in the 2D view", s.points.len())))
+                    // An outline's points show in the view only while editing.
+                    let hint = if world.get::<ShapeOutlineOnly>(entity).is_some()
+                        && world.get::<ShapePointsEditing>(entity).is_none()
+                    {
+                        "Edit Points to drag them"
+                    } else {
+                        "dragged in the 2D view"
+                    };
+                    (s.kind == Shape2dKind::Polygon).then(|| FieldValue::ReadOnly(format!("{}, {hint}", s.points.len())))
                 },
                 set_fn: |_, _, _| {},
             },
@@ -371,39 +497,69 @@ pub(crate) fn entry() -> InspectorEntry {
             FieldDef {
                 name: "Edit Points",
                 field_type: FieldType::Button { icon: "polygon" },
-                // Only for the kinds that are not points yet.
+                // A shape of its own: only for the kinds that are not points
+                // yet. An outline: whenever its points are not being edited,
+                // since they show only then (see `ShapePointsEditing`).
                 get_fn: |world, entity| {
                     let s = world.get::<Shape2d>(entity)?;
-                    (s.kind == Shape2dKind::Polygon).then_some(FieldValue::Bool(false))
+                    let hide = if world.get::<ShapeOutlineOnly>(entity).is_some() {
+                        world.get::<ShapePointsEditing>(entity).is_some()
+                    } else {
+                        s.kind == Shape2dKind::Polygon
+                    };
+                    hide.then_some(FieldValue::Bool(false))
                 },
                 set_fn: |world, entity, _| {
                     let before = world.get::<Shape2d>(entity).cloned();
-                    if let Some(mut s) = world.get_mut::<Shape2d>(entity) {
-                        *s = s.to_polygon();
+                    if before.as_ref().is_some_and(|s| s.kind != Shape2dKind::Polygon) {
+                        if let Some(mut s) = world.get_mut::<Shape2d>(entity) {
+                            *s = s.to_polygon();
+                        }
+                        renzora_undo::record_component_change(world, entity, before, "Edit shape points", None);
                     }
-                    renzora_undo::record_component_change(world, entity, before, "Edit shape points", None);
+                    if world.get::<ShapeOutlineOnly>(entity).is_some() {
+                        world.entity_mut(entity).insert(ShapePointsEditing);
+                    }
+                },
+            },
+            FieldDef {
+                name: "Done Editing Points",
+                field_type: FieldType::Button { icon: "check" },
+                get_fn: |world, entity| {
+                    world.get::<ShapePointsEditing>(entity).is_none().then_some(FieldValue::Bool(false))
+                },
+                set_fn: |world, entity, _| {
+                    world.entity_mut(entity).remove::<ShapePointsEditing>();
                 },
             },
             FieldDef {
                 name: "Color",
                 field_type: FieldType::ColorRgba,
-                get_fn: |world, entity| world.get::<Shape2d>(entity).map(|s| FieldValue::ColorRgba(s.color)),
+                get_fn: |world, entity| painted(world, entity).map(|s| FieldValue::ColorRgba(s.color)),
                 set_fn: |world, entity, val| {
                     if let (FieldValue::ColorRgba(c), Some(mut s)) = (val, world.get_mut::<Shape2d>(entity)) {
                         s.color = c;
                     }
                 },
             },
-            float!("Opacity", 0.01, 0.0, 1.0, |s| true, s.opacity, |s, v| s.opacity = v.clamp(0.0, 1.0)),
+            float!(paint "Opacity", 0.01, 0.0, 1.0, |s| true, s.opacity, |s, v| s.opacity = v.clamp(0.0, 1.0)),
+            FieldDef {
+                name: "Blend",
+                field_type: FieldType::Enum { options: BLENDS },
+                get_fn: |world, entity| painted(world, entity).map(|s| FieldValue::Enum(s.blend.label().into())),
+                set_fn: |world, entity, val| {
+                    if let (FieldValue::Enum(label), Some(mut s)) = (val, world.get_mut::<Shape2d>(entity)) {
+                        s.blend = ShapeBlend::parse(&label).unwrap_or_default();
+                    }
+                },
+            },
             FieldDef {
                 name: "Texture",
                 field_type: FieldType::Asset {
                     extensions: renzora_project_api::IMAGE_EXTENSIONS.iter().map(|e| (*e).to_string()).collect(),
                 },
                 get_fn: |world, entity| {
-                    world
-                        .get::<Shape2d>(entity)
-                        .map(|s| FieldValue::Asset((!s.texture.is_empty()).then(|| s.texture.clone())))
+                    painted(world, entity).map(|s| FieldValue::Asset((!s.texture.is_empty()).then(|| s.texture.clone())))
                 },
                 set_fn: |world, entity, val| {
                     if let (FieldValue::Asset(path), Some(mut s)) = (val, world.get_mut::<Shape2d>(entity)) {
@@ -411,7 +567,7 @@ pub(crate) fn entry() -> InspectorEntry {
                     }
                 },
             },
-            FieldDef::group(
+            paint_group(
                 "Texture Tiling",
                 vec![
                     float!("Tile Width", 1.0, |s| true, s.texture_size.x, |s, v| s.texture_size.x = v.max(0.01)),
@@ -448,7 +604,8 @@ pub(crate) fn entry() -> InspectorEntry {
             FieldDef {
                 name: "Collider from Shape",
                 field_type: FieldType::Button { icon: "bounding-box" },
-                get_fn: |_, _| None,
+                // Not on a UI element's outline: a box has no collider.
+                get_fn: |world, entity| world.get::<ShapeOutlineOnly>(entity).map(|_| FieldValue::Bool(false)),
                 set_fn: |world, entity, _| {
                     let Some(shape) = world.get::<Shape2d>(entity) else { return };
                     let outline = shape.outline();

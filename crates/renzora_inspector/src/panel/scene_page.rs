@@ -17,10 +17,10 @@
 use bevy::prelude::*;
 
 use renzora_editor_framework::EditorCommands;
-use renzora_ember::font::{ui_font, EmberFonts};
-use renzora_ember::interaction::{BLOCK, PASS_THROUGH};
-use renzora_ember::theme::{rgb, text_muted, text_primary};
-use renzora_ember::UiInteraction;
+use renzora_ui::font::{ui_font, EmberFonts};
+use renzora_ui::interaction::{BLOCK, PASS_THROUGH};
+use renzora_ui::theme::{rgb, text_muted, text_primary};
+use renzora_ui::UiInteraction;
 
 use super::section::{card_bg, info_card};
 use super::spec::category_rgb;
@@ -81,9 +81,9 @@ fn file_stem(path: &str) -> String {
 /// The active scene document, as `(name, project-relative path if saved)`.
 fn active_scene(world: &World) -> Option<(String, Option<String>)> {
     world
-        .get_resource::<renzora_ui::DocumentTabState>()
+        .get_resource::<renzora_shell_api::DocumentTabState>()
         .and_then(|s| s.tabs.get(s.active_tab))
-        .filter(|t| t.kind == renzora_ui::DocTabKind::Scene)
+        .filter(|t| t.kind == renzora_shell_api::DocTabKind::Scene)
         .map(|t| (t.name.clone(), t.scene_path.clone()))
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn scene_facts(world: &World, start_camera: Option<String>) -> SceneF
 /// the start camera. The counts are left out on purpose (module doc).
 pub(crate) fn hash_scene(world: &World, facts_inputs: (Option<Entity>, Option<&str>), h: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
-    if let Some(s) = world.get_resource::<renzora_ui::DocumentTabState>() {
+    if let Some(s) = world.get_resource::<renzora_shell_api::DocumentTabState>() {
         if let Some(t) = s.tabs.get(s.active_tab) {
             t.id.hash(h);
             t.name.hash(h);
@@ -172,7 +172,7 @@ pub(crate) fn build_scene_header(commands: &mut Commands, fonts: &EmberFonts, fa
             Name::new("scene-name"),
         ))
         .id();
-    renzora_ember::widgets::ellipsize(commands, title, facts.name.clone(), None);
+    renzora_ui::widgets::ellipsize(commands, title, facts.name.clone(), None);
     let kind = renzora_lang_api::t_or("inspector.scene.kind", "Scene");
     let sub = commands
         .spawn((
@@ -183,7 +183,7 @@ pub(crate) fn build_scene_header(commands: &mut Commands, fonts: &EmberFonts, fa
             Name::new("scene-subtitle"),
         ))
         .id();
-    renzora_ember::widgets::ellipsize(commands, sub, kind, None);
+    renzora_ui::widgets::ellipsize(commands, sub, kind, None);
     commands.entity(col).add_children(&[title, sub]);
     vec![tile, col]
 }
@@ -250,14 +250,14 @@ pub(crate) fn build_game_card(
     );
     let none = renzora_lang_api::t_or("inspector.scene.none", "None");
     let boot = value_text(commands, fonts, facts.boot_name.as_deref().unwrap_or(&none));
-    let boot_row = renzora_ember::inspector::inspector_row(
+    let boot_row = renzora_ui::inspector::inspector_row(
         commands,
         &fonts.ui,
         &renzora_lang_api::t_or("inspector.scene.boot_scene", "Boot scene"),
         boot,
     );
     let cam = value_text(commands, fonts, facts.start_camera.as_deref().unwrap_or(&none));
-    let cam_row = renzora_ember::inspector::inspector_row(
+    let cam_row = renzora_ui::inspector::inspector_row(
         commands,
         &fonts.ui,
         &renzora_lang_api::t_or("inspector.scene.start_camera", "Start camera"),
@@ -383,11 +383,11 @@ fn action_button(commands: &mut Commands, fonts: &EmberFonts, icon: &str, label:
             BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.05)),
             UiInteraction::default(),
             BLOCK,
-            renzora_ember::cursor_icon::HoverCursor(bevy::window::SystemCursorIcon::Pointer),
+            renzora_ui::cursor_icon::HoverCursor(bevy::window::SystemCursorIcon::Pointer),
             Name::new("scene-action"),
         ))
         .id();
-    renzora_ember::reactive::tracked::bind_bg(commands, btn, move |w| match w.get::<UiInteraction>(btn) {
+    renzora_ui::reactive::tracked::bind_bg(commands, btn, move |w| match w.get::<UiInteraction>(btn) {
         Some(UiInteraction::Hovered) | Some(UiInteraction::Pressed) => Color::srgba(1.0, 1.0, 1.0, 0.10),
         _ => Color::srgba(1.0, 1.0, 1.0, 0.05),
     });
@@ -418,14 +418,22 @@ fn short_count(n: u64) -> String {
 ///
 /// Scene entities are the named ones that are not editor UI (`Node`) and not
 /// editor helpers marked hidden from the Hierarchy, which is what the
-/// Hierarchy itself lists.
+/// Hierarchy itself lists. A game UI element is a `Node` too, but it is scene
+/// content, saved and listed in the Hierarchy, so its `UiMarkup` counts it in.
 #[allow(clippy::type_complexity)]
 pub(crate) fn refresh_scene_stats(
     time: Res<Time>,
     mut last: Local<f32>,
     fresh: Query<(), Added<SceneStat>>,
     mut texts: Query<(&SceneStat, &mut Text)>,
-    scene: Query<Option<&Mesh3d>, (With<Name>, Without<Node>, Without<renzora_scene_api::HideInHierarchy>)>,
+    scene: Query<
+        Option<&Mesh3d>,
+        (
+            With<Name>,
+            Or<(Without<Node>, With<renzora_ui_api::UiMarkup>)>,
+            Without<renzora_scene_api::HideInHierarchy>,
+        ),
+    >,
     meshes: Res<Assets<Mesh>>,
 ) {
     if texts.is_empty() {

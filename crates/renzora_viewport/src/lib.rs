@@ -43,6 +43,7 @@ pub mod play_mode;
 pub mod render_systems;
 pub mod scene_drop;
 pub mod settings;
+pub mod shape_2d_drop;
 pub mod shape_drop;
 pub mod sprite_drop;
 mod tool_buttons;
@@ -149,10 +150,12 @@ impl Plugin for ViewportPlugin {
             .init_resource::<model_drop::PendingGltfLoads>()
             .init_resource::<model_drop::ModelDragPreviewState>()
             .init_resource::<model_drop::ModelPlaceholderAssets>()
-            .init_resource::<renzora_ui::ShapeDragState>()
-            .init_resource::<renzora_ui::ShapeDragPreviewState>()
+            .init_resource::<renzora_shell_api::ShapeDragState>()
+            .init_resource::<renzora_editor_api::Shape2dDrag>()
+            .init_resource::<renzora_shell_api::ShapeDragPreviewState>()
             .init_resource::<drop_target::ArmedViewportDrop>()
             .init_resource::<renzora_viewport_api::DropCursorRequest>()
+            .init_resource::<renzora_viewport_api::AssetDropClaimedByUi>()
             .init_resource::<BrushCursorHiddenByUs>()
             .add_systems(Update, (
                 update_input_focus,
@@ -253,6 +256,7 @@ impl Plugin for ViewportPlugin {
                     shape_drop::native_shape_drop
                         .after(shape_drop::update_shape_drag_preview)
                         .run_if(shape_drop::native_shape_drag_live),
+                    shape_2d_drop::native_shape_2d_drop.run_if(shape_2d_drop::shape_2d_drag_live),
                     // Acts only on the release.
                     html_drop::native_html_drop
                         .run_if(bevy::input::common_conditions::input_just_released(MouseButton::Left)),
@@ -271,7 +275,7 @@ impl Plugin for ViewportPlugin {
                     sprite_drop::sort_dropped_sprites_at_feet
                         .run_if(any_with_component::<sprite_drop::SortAtFeetPending>),
                 ),
-                shape_drop::handle_shape_spawn.run_if(|s: Res<renzora_ui::ShapeDragState>| s.pending_drop.is_some()),
+                shape_drop::handle_shape_spawn.run_if(|s: Res<renzora_shell_api::ShapeDragState>| s.pending_drop.is_some()),
                 (handle_view_shortcuts, handle_play_shortcuts).run_if(shortcut_may_fire),
                 hide_cursor_for_brushes,
                 (
@@ -371,12 +375,12 @@ impl Plugin for ViewportPlugin {
         // message buffer before the close is written, and then the fast exit is
         // missed entirely — the runner unwinds the whole `World` instead and the
         // window sits there for seconds. See
-        // `renzora_ui::window_chrome::WindowActionSet`.
+        // `renzora_shell_api::window_chrome::WindowActionSet`.
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(
             Last,
             external_runtime::kill_on_app_exit
-                .after(renzora_ui::window_chrome::WindowActionSet),
+                .after(renzora_shell_api::window_chrome::WindowActionSet),
         );
 
         // The shadow budget's render-world half: see `ShadowBudget`.
@@ -587,10 +591,10 @@ fn compute_viewport_render_resolution(
 #[allow(clippy::too_many_arguments)]
 fn resolve_viewport_slots(
     resize_req: Res<ViewportResizeRequest>,
-    ember_dock: Option<Res<renzora_ember::dock::Dock>>,
-    ember_fixed: Option<Res<renzora_ember::dock::FixedDock>>,
-    ember_windows: Option<Res<renzora_ember::dock::DockWindows>>,
-    modals: Query<(), With<renzora_ember::widgets::ModalSurface>>,
+    ember_dock: Option<Res<renzora_ui::dock::Dock>>,
+    ember_fixed: Option<Res<renzora_ui::dock::FixedDock>>,
+    ember_windows: Option<Res<renzora_ui::dock::DockWindows>>,
+    modals: Query<(), With<renzora_ui::widgets::ModalSurface>>,
     resolution: Option<Res<renzora_viewport_api::ViewportRenderResolution>>,
     mut viewports: ResMut<renzora_viewport_api::Viewports>,
     mut viewport_state: ResMut<ViewportState>,
@@ -651,7 +655,7 @@ fn resolve_viewport_slots(
         // behind empty workspaces. With that gone the absent-dock case answers
         // `true`, which is what it answered before any dock existed.
         let shown = match ember_dock.as_ref() {
-            Some(d) => renzora_ember::dock::panel_visible_anywhere(
+            Some(d) => renzora_ui::dock::panel_visible_anywhere(
                 VIEWPORT_PANEL_IDS[i],
                 Some(d),
                 ember_fixed.as_deref(),
@@ -702,7 +706,7 @@ fn resolve_viewport_slots(
     let any_docked = viewports.slots.iter().any(|s| s.docked);
     let primary_renders_unseen = !any_docked
         && (play_mode.as_ref().is_some_and(|pm| pm.is_in_play_mode())
-            || renzora_ember::dock::panel_visible_anywhere(
+            || renzora_ui::dock::panel_visible_anywhere(
                 "ui_canvas",
                 ember_dock.as_deref(),
                 ember_fixed.as_deref(),
@@ -831,10 +835,10 @@ const VIEWPORT_PANEL_IDS: [&str; renzora_viewport_api::VIEWPORT_COUNT] =
 /// doesn't arm while the pointer is over a floating overlay.
 fn update_input_focus(
     mut input_focus: ResMut<renzora_project_api::InputFocusState>,
-    ember_inputs: Query<&renzora_ember::widgets::EmberTextInput>,
-    drag_editing: Option<Res<renzora_ember::widgets::AnyDragValueEditing>>,
-    code_editing: Option<Res<renzora_ember::widgets::AnyCodeEditorFocused>>,
-    over_overlay: Option<Res<renzora_ember::widgets::PointerOverOverlay>>,
+    ember_inputs: Query<&renzora_ui::widgets::EmberTextInput>,
+    drag_editing: Option<Res<renzora_ui::widgets::AnyDragValueEditing>>,
+    code_editing: Option<Res<renzora_ui::widgets::AnyCodeEditorFocused>>,
+    over_overlay: Option<Res<renzora_ui::widgets::PointerOverOverlay>>,
     play_mode: Option<Res<renzora_project_api::PlayModeState>>,
 ) {
     // A focused bevy_ui (ember) text field "wants keyboard" — so editor
@@ -908,6 +912,9 @@ fn handle_view_shortcuts(
     }
     if keybindings.just_pressed(EditorAction::ToggleGrid, &keyboard) {
         settings.show_grid = !settings.show_grid;
+    }
+    if keybindings.just_pressed(EditorAction::ToggleGameUi, &keyboard) {
+        settings.show_game_ui = !settings.show_game_ui;
     }
     if keybindings.just_pressed(EditorAction::CameraSpeedUp, &keyboard) {
         settings.camera.move_speed = (settings.camera.move_speed * 1.25).min(500.0);
@@ -1030,7 +1037,7 @@ fn log_active_cameras(
 type OnlyOverlayCameras = (
     Without<renzora_scene_api::ViewportCamera>,
     Without<renzora_scene_api::ViewportCamera2d>,
-    Without<renzora_ember_editor::game_ui::canvas_render::UiEditorRenderCamera>,
+    Without<renzora_ui_editor::game_ui::canvas_render::UiEditorRenderCamera>,
 );
 
 /// Toggles each viewport camera's `is_active` based on whether its panel is
@@ -1054,7 +1061,7 @@ fn sync_viewport_camera_activation(
         ),
         (
             Without<renzora_scene_api::ViewportCamera2d>,
-            Without<renzora_ember_editor::game_ui::canvas_render::UiEditorRenderCamera>,
+            Without<renzora_ui_editor::game_ui::canvas_render::UiEditorRenderCamera>,
         ),
     >,
     mut cameras_2d: Query<
@@ -1066,13 +1073,13 @@ fn sync_viewport_camera_activation(
         ),
         (
             Without<renzora_scene_api::ViewportCamera>,
-            Without<renzora_ember_editor::game_ui::canvas_render::UiEditorRenderCamera>,
+            Without<renzora_ui_editor::game_ui::canvas_render::UiEditorRenderCamera>,
         ),
     >,
     mut cameras_ui: Query<
         &mut Camera,
         (
-            With<renzora_ember_editor::game_ui::canvas_render::UiEditorRenderCamera>,
+            With<renzora_ui_editor::game_ui::canvas_render::UiEditorRenderCamera>,
             Without<renzora_scene_api::ViewportCamera>,
             Without<renzora_scene_api::ViewportCamera2d>,
         ),
@@ -1081,9 +1088,9 @@ fn sync_viewport_camera_activation(
     mut overlays: ResMut<overlay::ViewportOverlays>,
     play_mode: Option<Res<renzora_project_api::PlayModeState>>,
     kind_2d: Query<(), With<bevy::camera::Camera2d>>,
-    dock: Option<Res<renzora_ember::dock::Dock>>,
-    fixed_dock: Option<Res<renzora_ember::dock::FixedDock>>,
-    dock_windows: Option<Res<renzora_ember::dock::DockWindows>>,
+    dock: Option<Res<renzora_ui::dock::Dock>>,
+    fixed_dock: Option<Res<renzora_ui::dock::FixedDock>>,
+    dock_windows: Option<Res<renzora_ui::dock::DockWindows>>,
     redraw: Option<Res<redraw::ViewportRedraw>>,
     mut commands: Commands,
 ) {
@@ -1104,7 +1111,7 @@ fn sync_viewport_camera_activation(
     // overlays are on show exactly then.
     let mut scene_wants = [false; renzora_viewport_api::VIEWPORT_COUNT];
 
-    let ui_canvas_visible = renzora_ember::dock::panel_visible_anywhere(
+    let ui_canvas_visible = renzora_ui::dock::panel_visible_anywhere(
         "ui_canvas",
         dock.as_deref(),
         fixed_dock.as_deref(),

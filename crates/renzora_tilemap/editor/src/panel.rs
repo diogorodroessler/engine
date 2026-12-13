@@ -29,15 +29,15 @@ use bevy::ui::{ComputedNode, ScrollPosition};
 use renzora_viewport_api::{ViewportMode, ViewportSettings};
 use renzora_shell_api::RenzoraShellExt;
 use renzora_project_api::SplashState;
-use renzora_ember::font::{icon_text, ui_font, EmberFonts};
-use renzora_ember::UiCursor;
-use renzora_ember::panel::RegisterPanelContent;
-use renzora_ember::reactive::{KeyedSnapshot};
-use renzora_ember::reactive::Rx;
-use renzora_ember::reactive::tracked::{bind_2way, keyed_list};
-use renzora_ember::theme::{accent, rgb, tab_active, text_muted, text_primary};
-use renzora_ember::UiInteraction;
-use renzora_ember::widgets::{
+use renzora_ui::font::{icon_text, ui_font, EmberFonts};
+use renzora_ui::UiCursor;
+use renzora_ui::panel::RegisterPanelContent;
+use renzora_ui::reactive::{KeyedSnapshot};
+use renzora_ui::reactive::Rx;
+use renzora_ui::reactive::tracked::{bind_2way, keyed_list};
+use renzora_ui::theme::{accent, rgb, tab_active, text_muted, text_primary};
+use renzora_ui::UiInteraction;
+use renzora_ui::widgets::{
     dropdown, icon_button, label, scroll_view_xy, toggle_switch, EmberScroll, HoverTooltip,
     ScrollThumb, ScrollbarBusy,
 };
@@ -614,7 +614,7 @@ fn build(commands: &mut Commands, fonts: &EmberFonts) -> Entity {
 /// Show the drop indicator while a detached drag carrying at least one tileset
 /// image hovers the panel.
 fn tileset_drop_indicator(
-    payload: Option<Res<renzora_ui::AssetDragPayload>>,
+    payload: Option<Res<renzora_editor_api::AssetDragPayload>>,
     root: Query<&UiCursor, With<TilemapPanelRoot>>,
     mut overlays: Query<&mut Node, With<TilesetDropIndicator>>,
 ) {
@@ -2053,7 +2053,7 @@ fn update_solid_marks(
 fn select_tiles_from_atlas(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    payload: Option<Res<renzora_ui::AssetDragPayload>>,
+    payload: Option<Res<renzora_editor_api::AssetDragPayload>>,
     active: Res<ActiveTilemap>,
     images: Res<Assets<Image>>,
     layers: Query<(&TilemapLayer, &TilesetHandle)>,
@@ -2183,7 +2183,7 @@ fn select_tiles_from_atlas(
 /// Drag the corner handle to grow the selection from its fixed top-left corner.
 fn resize_selection(
     handles: Query<&UiInteraction, With<SelectionHandle>>,
-    payload: Option<Res<renzora_ui::AssetDragPayload>>,
+    payload: Option<Res<renzora_editor_api::AssetDragPayload>>,
     active: Res<ActiveTilemap>,
     images: Res<Assets<Image>>,
     layers: Query<(&TilemapLayer, &TilesetHandle)>,

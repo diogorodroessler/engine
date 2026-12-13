@@ -163,7 +163,7 @@ pub const CAPABILITIES: &[Capability] = &[
         // `is_editor_process()`, so a game could never show it — it was simply
         // linked in regardless.
         //
-        // `editor_tools` is the same story one crate over: `renzora_ember`
+        // `editor_tools` is the same story one crate over: `renzora_ui`
         // depended on `arboard` and on the `image` decoder stack (plus `moxcms`)
         // for its code editor and file-browser thumbnails, non-optionally, so a
         // shipped game carried both. Nothing a game renders goes through either.
@@ -285,6 +285,17 @@ pub const CAPABILITIES: &[Capability] = &[
         help: "Volumetric clouds over the scene.",
         bevy_features: &[],
         runtime_features: &["clouds"],
+        default_on: true,
+        group: None,
+    },
+    Capability {
+        id: "video",
+        section: "systems",
+        label: "Video playback",
+        help: "Plays video files with the platform's own decoders: a Video Player component, \
+               or a `<video>` in markup UI.",
+        bevy_features: &[],
+        runtime_features: &["video"],
         default_on: true,
         group: None,
     },
@@ -644,8 +655,10 @@ pub const CAPABILITIES: &[Capability] = &[
         section: "render_2d",
         label: "2D sprites",
         help: "The sprite scene systems: texture binding, size persistence, and \
-               sprite-sheet frame cropping/animation. Drop for a pure-3D game. \
-               (Tilemaps are a separate capability.)",
+               sprite-sheet frame cropping/animation, and the 2D shape renderer \
+               game UI is drawn with. Drop only for a pure-3D game with no game \
+               UI: without it game UI loses its shapes. (Tilemaps are a separate \
+               capability.)",
         // No bevy features yet: bevy's `2d` meta can't be stripped while the
         // window-blit present path (renzora_runtime::viewport_stretch) draws the
         // offscreen viewport image with a bevy `Sprite` in every export — 3D
@@ -800,7 +813,7 @@ pub const CAPABILITIES: &[Capability] = &[
         section: "ui",
         label: "User interface",
         help: "The whole UI layer: bevy_ui, bevy_ui_render, bevy_ui_widgets, bevy_text and the \
-               `renzora_ember` widget framework. Turning it off also drops the text-shaping stack \
+               `renzora_ui` widget framework. Turning it off also drops the text-shaping stack \
                behind bevy_text — parley, swash, harfrust, fontique, skrifa, read-fonts — which is \
                several MB of pure dead weight for a game that draws no text. Only for a game with \
                no on-screen UI at all; keeping Game UI or 3D text brings it back.",
@@ -844,9 +857,10 @@ pub const CAPABILITIES: &[Capability] = &[
     // Bevy every UI material is a whole render pipeline, 150 to 600 KiB of code
     // where a plain widget (button, slider, text box) costs tens of KiB. The
     // plain widgets always ship. Each is detected from its markup tag, its
-    // `vector="..."` kind, its builder name in a Rust script, or (shapes) its
-    // component in a scene, and a tag for one left out shows a placeholder
-    // saying which toggle to turn on.
+    // `vector="..."` kind or its builder name in a Rust script, and a tag for
+    // one left out shows a placeholder saying which toggle to turn on. The
+    // shape widgets have no toggle: they are components the 2D shape renderer
+    // draws, with no pipeline of their own.
     widget_cap!("ui_gauge", "Gauge and knob", "The gauge, the knob that is drawn with it, and markup's `vector=\"gauge\"` (arc, ring, speedometer)."),
     widget_cap!("ui_chart", "Charts", "Line charts, bar charts and sparklines, and markup's `vector=\"line\"` / `vector=\"bars\"`."),
     widget_cap!("ui_waveform", "Waveform and audio player", "The waveform, the audio player built on it, and markup's `vector=\"waveform\"`."),
@@ -856,16 +870,7 @@ pub const CAPABILITIES: &[Capability] = &[
     widget_cap!("ui_code_editor", "Code editor", "The code editor, with syntax highlighting and folding."),
     widget_cap!("ui_timeline", "Timeline", "The timeline and timeline view widgets."),
     widget_cap!("ui_node_graph", "Node graph", "The node-graph editor view: nodes, wires and comments."),
-    widget_cap!("ui_canvas", "Script drawing canvas", "Drawing from a script's `on_draw` onto a `canvas` node. Brings the arc, circle, line, rectangle and filled-triangle shapes it draws with."),
-    widget_cap!("ui_shape_circle", "Circle shape", "The Circle UI shape."),
-    widget_cap!("ui_shape_arc", "Arc shape", "The Arc UI shape."),
-    widget_cap!("ui_shape_radial_progress", "Radial progress shape", "The Radial Progress UI shape."),
-    widget_cap!("ui_shape_line", "Line shape", "The Line UI shape."),
-    widget_cap!("ui_shape_triangle", "Triangle shape", "The Triangle UI shape."),
-    widget_cap!("ui_shape_polygon", "Polygon shape", "The Polygon UI shape."),
-    widget_cap!("ui_shape_rectangle", "Rectangle shape", "The Rectangle UI shape (rounded corners, stroke)."),
-    widget_cap!("ui_shape_wedge", "Wedge shape", "The Wedge (pie slice) UI shape."),
-    widget_cap!("ui_shape_tri3", "Filled triangle", "The three-point filled triangle script drawing uses."),
+    widget_cap!("ui_canvas", "Script drawing canvas", "Drawing from a script's `on_draw` onto a `canvas` node."),
 ];
 
 
@@ -896,6 +901,8 @@ fn detection_extensions(id: &str) -> &'static [&'static str] {
         "audio" => &["mp3", "ogg", "wav", "flac"],
         // A game draws an SVG only from a file it ships.
         "svg" => &["svg", "svgz"],
+        // A video a script may start without any scene naming a player.
+        "video" => &["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv"],
         // Mirrors `image_extra`'s `bevy_features` — an extension listed here that has
         // no decoder behind it would flip the capability on for nothing.
         "image_extra" => &[
@@ -1006,6 +1013,8 @@ fn detection_types(id: &str) -> &'static [&'static str] {
         // Scenes saved before the type moved into its crate store it under the
         // contract crate's path, which the scene loader still maps onto it.
         "clouds" => &["renzora_clouds::", "renzora::clouds::CloudsData"],
+        // A player saved in a scene, or a `<video>` in markup.
+        "video" => &["renzora_video_api::", "<video"],
 
         // ── Post-processing ──────────────────────────────────────────────────
         //
@@ -1165,11 +1174,13 @@ fn detection_types(id: &str) -> &'static [&'static str] {
         // node, a font. Without these a game whose whole UI came from its
         // script exported with `bevy_ui` and `bevy_text` stripped and failed
         // to compile.
+        // `renzora_ember` is the UI crate's name before 2026-12-10, which a
+        // scene saved earlier still carries until it is saved again.
         "ui" => &[
-            "bevy_ui::", "renzora_ember::", "UiCanvas", "bevy::ui::", "bevy::text::",
+            "bevy_ui::", "renzora_ui::", "renzora_ember::", "UiCanvas", "bevy::ui::", "bevy::text::",
             "Node {", "Node::default()", "ImageNode", "Text::new(", "TextFont", "UiRect::",
         ],
-        "game_ui" => &["renzora_ember::game_ui", "UiCanvas", "HtmlTemplatePath"],
+        "game_ui" => &["renzora_ui::game_ui", "renzora_ember::game_ui", "UiCanvas", "HtmlTemplatePath"],
 
         // ── Heavy UI widgets ─────────────────────────────────────────────────
         //
@@ -1193,16 +1204,6 @@ fn detection_types(id: &str) -> &'static [&'static str] {
         "ui_node_graph" => &["node_graph(", "node_graph_view(", "graph_node_view("],
         // A canvas draws nothing without a script's `on_draw`.
         "ui_canvas" => &["on_draw"],
-        // Shapes: the component a placed shape widget saves into its scene.
-        "ui_shape_circle" => &["CircleShape"],
-        "ui_shape_arc" => &["ArcShape"],
-        "ui_shape_radial_progress" => &["RadialProgressShape"],
-        "ui_shape_line" => &["LineShape"],
-        "ui_shape_triangle" => &["TriangleShape"],
-        "ui_shape_polygon" => &["PolygonShape"],
-        "ui_shape_rectangle" => &["RectangleShape"],
-        "ui_shape_wedge" => &["WedgeShape"],
-        "ui_shape_tri3" => &["Tri3Shape"],
 
         _ => &[],
     }
@@ -1521,6 +1522,13 @@ pub fn defaults_from_scan(scan: Option<&ProjectScan>) -> HashMap<String, bool> {
         three_d = true;
         two_d = true;
     }
+    // Game UI is drawn by the 2D shape renderer, which ships with `render_2d`.
+    // Without it a menu would get bevy_ui's plain boxes, pictures and text and
+    // lose every shape, gradient frame, glow and widget, so a project with game
+    // UI keeps 2D even when it has nothing else to draw with it.
+    if detected("game_ui").unwrap_or(true) {
+        two_d = true;
+    }
     let physics = scan.saw_any(PHYSICS_MARKERS);
     // The post-process stack as a whole is exactly "any of its effects", so it is
     // answered by its children rather than by markers of its own: there is no
@@ -1560,27 +1568,9 @@ pub fn defaults_from_scan(scan: Option<&ProjectScan>) -> HashMap<String, bool> {
             (c.id.to_string(), on)
         })
         .collect();
-    // Script drawing renders with five shapes, and ember's `canvas` feature
-    // turns them on in the build regardless; show that rather than five
-    // switches reading off for shapes that will ship.
-    if state.get("ui_canvas").copied().unwrap_or(false) {
-        for shape in CANVAS_SHAPES {
-            state.insert(shape.to_string(), true);
-        }
-    }
     enforce_dependencies(&mut state);
     state
 }
-
-/// The shapes script drawing (`ui_canvas`) renders with: ember's `canvas`
-/// feature names the same five.
-const CANVAS_SHAPES: &[&str] = &[
-    "ui_shape_arc",
-    "ui_shape_circle",
-    "ui_shape_line",
-    "ui_shape_rectangle",
-    "ui_shape_tri3",
-];
 
 /// Whether the export copy's `dist-lean` profile should be patched to
 /// `panic = "abort"`.
@@ -1640,11 +1630,10 @@ pub fn disabled_bevy_features(state: &HashMap<String, bool>) -> Vec<String> {
 pub fn disabled_runtime_features(state: &HashMap<String, bool>) -> Vec<String> {
     // 3D text used to need a special case here: it was the one subsystem outside
     // the UI tree that still pulled `bevy_text`, so a UI-stripped runtime had to
-    // drop it too. It is a native plugin now, and the glyph machinery it shares
-    // with the UI emitter is the `renzora_text_mesh` crate, which only
-    // `renzora_ember` (and `renzora_sdk`, see `strip_sdk_layers`) depends on, and
-    // ember is already gone when UI is off. The dependency is expressed in the
-    // manifests now, so there is nothing to enforce here.
+    // drop it too. It is a native plugin now, and its glyph machinery is the
+    // `renzora_text_mesh` crate, which only `renzora_sdk` depends on (see
+    // `strip_sdk_layers`). The dependency is expressed in the manifests now, so
+    // there is nothing to enforce here.
     //
     // The render_3d cascade is no longer applied here: [`enforce_dependencies`]
     // has already written it into `state`, so it is one rule with one
@@ -2107,10 +2096,11 @@ mod tests {
             ],
         );
         let s = p.state();
-        for id in ["render_3d", "render_2d", "postfx", "bloom", "antialiasing", "auto_exposure", "tonemapping_luts"] {
+        for id in ["render_3d", "postfx", "bloom", "antialiasing", "auto_exposure", "tonemapping_luts"] {
             assert!(!s[id], "`{id}` has nothing in the world to draw");
         }
         assert!(s["game_ui"]);
+        assert!(s["render_2d"], "the game UI is drawn by the 2D shape renderer");
     }
 
     /// The same camera with a mesh in front of it keeps its effects.
@@ -2150,21 +2140,20 @@ mod tests {
     }
 
     /// A heavy widget ships when the markup uses its tag or `vector` kind, and
-    /// not otherwise; the shapes follow their scene components.
+    /// not otherwise.
     #[test]
     fn heavy_ui_widgets_follow_what_the_project_uses() {
         let p = TempProject::new(
             "widgets",
             &[
-                ("scenes/main.bsn", "entity 1 {\n renzora_ember::game_ui::components::shapes::WedgeShape: (),\n}\n"),
+                ("scenes/main.bsn", "entity 1 {\n bevy_ecs::name::Name: \"root\",\n}\n"),
                 ("ui/hud.html", "<column><knob bind=\"volume\"/><node vector=\"line\"/></column>\n"),
             ],
         );
         let s = p.state();
         assert!(s["ui_gauge"], "<knob> draws with the gauge");
         assert!(s["ui_chart"], "vector=\"line\" is a chart");
-        assert!(s["ui_shape_wedge"]);
-        for id in ["ui_waveform", "ui_code_editor", "ui_node_graph", "ui_canvas", "ui_shape_circle"] {
+        for id in ["ui_waveform", "ui_code_editor", "ui_node_graph", "ui_canvas"] {
             assert!(!s[id], "`{id}` is not used");
         }
         assert!(
@@ -2173,23 +2162,30 @@ mod tests {
         );
     }
 
-    /// Script drawing brings the five shapes it renders with.
+    /// Script drawing ships with a script that draws.
     #[test]
-    fn script_drawing_keeps_its_shapes() {
+    fn script_drawing_follows_on_draw() {
         let p = TempProject::new(
             "canvas",
             &[
                 ("scenes/main.bsn", "entity 1 {\n bevy_ecs::name::Name: \"root\",\n}\n"),
                 ("scripts/hud.lua", "function on_draw(g)\n  g:circle(10, 10, 5)\nend\n"),
-                ("ui/hud.html", "<node canvas width=\"300px\" height=\"300px\"></node>\n"),
+                ("ui/hud.html", "<canvas width=\"300px\" height=\"300px\"></canvas>\n"),
             ],
         );
         let s = p.state();
         assert!(s["ui_canvas"]);
-        for id in CANVAS_SHAPES {
-            assert!(s[*id], "`{id}` is drawn by the canvas");
-        }
-        assert!(!s["ui_shape_wedge"]);
+        assert!(s["render_2d"], "the canvas's shapes are drawn by the 2D shape renderer");
+    }
+
+    /// Video playback ships with a video file or a `<video>`, and not otherwise.
+    #[test]
+    fn video_follows_videos_and_video_elements() {
+        let scene = ("scenes/main.bsn", "entity 1 {\n bevy_ecs::name::Name: \"root\",\n}\n");
+        assert!(!TempProject::new("no_video", &[scene]).state()["video"]);
+        assert!(TempProject::new("video_file", &[scene, ("videos/intro.mp4", "")]).state()["video"]);
+        let markup = ("ui/menu.html", "<video src=\"videos/intro.mp4\"/>\n");
+        assert!(TempProject::new("video_tag", &[scene, markup]).state()["video"]);
     }
 
     /// SVG support ships only with an SVG file.

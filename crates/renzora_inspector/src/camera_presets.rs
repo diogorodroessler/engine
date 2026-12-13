@@ -24,10 +24,10 @@ use renzora_scene_api::{CameraPreset, CameraPresets};
 use renzora_camera::OrbitCameraState;
 use renzora_editor_framework::camera::editor_camera_world_pose;
 use renzora_editor_framework::EditorCommands;
-use renzora_ember::font::{ui_font, EmberFonts};
-use renzora_ember::theme::{rgb, section_bg, text_muted};
-use renzora_ember::widgets::{bind_text_input, icon_button, icon_label_button, text_input};
-use renzora_ember::{UiInteraction, UiInteractionReactions};
+use renzora_ui::font::{ui_font, EmberFonts};
+use renzora_ui::theme::{rgb, section_bg, text_muted};
+use renzora_ui::widgets::{bind_text_input, icon_button, icon_label_button, text_input};
+use renzora_ui::{UiInteraction, UiInteractionReactions};
 
 pub fn register(app: &mut App) {
     use renzora_editor_framework::{AppEditorExt, SplashState};
@@ -47,7 +47,7 @@ pub fn register(app: &mut App) {
                 .in_set(UiInteractionReactions),
         )
             .run_if(in_state(SplashState::Editor))
-            .run_if(renzora_ember::dock::panel_active("inspector")),
+            .run_if(renzora_ui::dock::panel_active("inspector")),
     );
 }
 
@@ -265,7 +265,7 @@ fn editor_pose_or_warn(w: &mut World) -> Option<Transform> {
     match editor_camera_world_pose(w) {
         Some(gt) => Some(gt.compute_transform()),
         None => {
-            if let Some(mut t) = w.get_resource_mut::<renzora_ui::Toasts>() {
+            if let Some(mut t) = w.get_resource_mut::<renzora_shell_api::Toasts>() {
                 t.warning(renzora_lang_api::t("comp.camera_presets.no_camera"));
             }
             None
@@ -299,7 +299,7 @@ fn capture_preset_click(
                 p.presets.push(CameraPreset::from_transform(name, &pose));
             }
             renzora_undo::record_component_change(w, entity, before, "Capture camera preset", None);
-            if let Some(mut t) = w.get_resource_mut::<renzora_ui::Toasts>() {
+            if let Some(mut t) = w.get_resource_mut::<renzora_shell_api::Toasts>() {
                 t.info(renzora_lang_api::t("comp.camera_presets.captured"));
             }
         });
@@ -354,7 +354,7 @@ fn snap_preset_click(
             pr.translation = pose.translation;
             pr.rotation = pose.rotation;
             renzora_undo::record_component_change(w, entity, before, "Snap camera preset", None);
-            if let Some(mut t) = w.get_resource_mut::<renzora_ui::Toasts>() {
+            if let Some(mut t) = w.get_resource_mut::<renzora_shell_api::Toasts>() {
                 t.info(renzora_lang_api::t("comp.camera_presets.snapped"));
             }
         });

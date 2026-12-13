@@ -38,6 +38,10 @@ members = [
     "vendor/bevy_hui",
     # ThirdParty crates
     "crates/thirdparty/wgpu_3dgs/*"
+    # Third-party crates built on Bevy are carried in `vendor/`, pointed at
+    # `bevy/` (CLAUDE.md §8), and built only as dependencies. One that should be
+    # a member is listed here explicitly, not globbed, so `bevy_oxr`, its own
+    # vendored workspace, is not picked up.
 ]
 # Trees that come in as git subtrees and build only as dependencies: Bevy (its
 # own workspace) and the single-crate subtrees, which would otherwise be claimed
@@ -204,7 +208,7 @@ bevy = { path = "bevy", default-features = false, features = [
     #
     # DROPPED (2026-07 slim pass) — each had ZERO references in the workspace,
     # and nothing has asked for them since:
-    #   bevy_feathers            Renzora's UI is `renzora_ember`. The only mention
+    #   bevy_feathers            Renzora's UI is `renzora_ui`. The only mention
     #                              left is a colour constant copied by hand in
     #                              `renzora_grid/src/infinite_grid.rs`.
     #   bevy_settings            unused.
@@ -312,9 +316,6 @@ bevy = { path = "bevy", default-features = false, features = [
     # `docker/windows/Dockerfile` carries a cross-compile workaround — that hack
     # can go with it.
 ] }
-# Individual Bevy sub-crates that some crates depend on directly (not via the
-# `bevy` umbrella), from the same `bevy/` tree.
-bevy_picking = { path = "bevy/crates/bevy_picking", default-features = false }
 
 [package]
 name = "renzora_app"

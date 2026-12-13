@@ -44,6 +44,9 @@ pub use renzora_save_api as save;
 // `renzora::bus`: named events and services between plugins.
 pub use renzora_bus_api as bus;
 
+// `renzora::video`: the video player component and the frame it decodes into.
+pub use renzora_video_api as video;
+
 // `renzora::assets`: load groups, their progress, and scene loads.
 pub use renzora_asset_api as assets;
 
@@ -135,9 +138,18 @@ pub use renzora_diagnostics_api::diagnostics;
 #[cfg(feature = "text_mesh")]
 pub use renzora_text_mesh as text_mesh;
 
-// `renzora::ui`: the UI framework (panels, widgets, theme, reactive bindings),
-// embedded in `renzora_dylib` so the editor and every native plugin share one
-// copy of its theme, stylesheet and registries. Native plugins import it from
-// here; engine crates depend on `renzora_ember` directly.
-#[cfg(feature = "ui")]
-pub use renzora_ember as ui;
+/// `renzora::ui`: everything UI, under one name.
+///
+/// The contract (`renzora_ui_api`) is always here: canvases, UI elements as
+/// markup, and filled 2D shapes (`renzora::ui::shape`), so a script can draw a
+/// health ring or a slanted banner without the UI framework. Under the `ui`
+/// feature the framework itself (panels, widgets, theme, markup, reactive
+/// bindings) is here too, embedded in `renzora_dylib` so the editor and every
+/// native plugin share one copy of its theme, stylesheet and registries.
+///
+/// Engine crates depend on the contract, or on the framework, directly.
+pub mod ui {
+    pub use renzora_ui_api::*;
+    #[cfg(feature = "ui")]
+    pub use renzora_ui::*;
+}

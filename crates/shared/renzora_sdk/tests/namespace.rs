@@ -41,6 +41,7 @@ use renzora::slide;
 // Animation, particles, audio.
 use renzora::{AnimClip, SpriteImages};
 use renzora::particles::{ParticleSystem, ParticlePlayback};
+use renzora::ui::shape::{Shape2d, Shape2dKind};
 use renzora::audio::{SoundId, VoiceId};
 
 // World and rendering.

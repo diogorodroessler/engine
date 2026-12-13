@@ -24,15 +24,12 @@ renzora_platform_api = { path = "../api/renzora_platform_api" }
 renzora_native_build = { path = "../renzora_native_build" }
 # The bevy_ui UI framework. The dock model lives here; the reconciler +
 # interactions migrate over next.
-renzora_ember = { path = "../renzora_ember" }
+renzora_ui = { path = "../renzora_ui" }
 # Editor settings + undo/redo hooks + project handlers for the top-bar menus.
 renzora_editor_framework = { path = "../renzora_editor_framework" }
 # Persist the per-workspace dock layout to ~/.renzora/layout.json across sessions.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# Document-tab + workspace-layout model (DocumentTabState etc.), shared with the
-# egui editor so both render the same open documents.
-renzora_ui = { path = "../renzora_ui" }
 # Phosphor icon system (`Icon` component + `apply_icons`) — same icons the egui
 # editor uses, rendered into bevy_ui. HuiPlugin runs the resolver globally.
 # Theme source: maps the active ThemeManager theme into ember's runtime palette.

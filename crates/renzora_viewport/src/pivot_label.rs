@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use renzora_viewport_api::{PivotMarkerState, ViewportState};
 use renzora_scene_api::EditorCamera;
 use renzora_editor_framework::SplashState;
-use renzora_ember::font::{ui_font, EmberFonts};
+use renzora_ui::font::{ui_font, EmberFonts};
 
 /// Logical pixels from the pivot to the label's top-left corner: clear of the
 /// ring, to its lower right.
@@ -47,7 +47,9 @@ fn update_pivot_label(
 ) {
     let Some(marker) = marker else { return };
     // Where the pivot is on screen, in window logical pixels.
-    let spot = viewport.as_ref().filter(|_| marker.opacity > 0.0).and_then(|vp| {
+    // Not while another tab covers the viewport: its rect is then the last one
+    // it had, and the label stayed there, floating over the Game panel.
+    let spot = viewport.as_ref().filter(|vp| marker.opacity > 0.0 && vp.docked).and_then(|vp| {
         let (cam, at) = camera.single().ok()?;
         let in_target = cam.world_to_viewport(at, marker.position).ok()?;
         let size = vp.current_size.as_vec2();
@@ -73,6 +75,9 @@ fn update_pivot_label(
                 GlobalZIndex(8500),
                 bevy::picking::Pickable::IGNORE,
                 PivotLabel,
+                // Editor chrome at the root: without this the saver took it for
+                // a scene entity and wrote it into whatever scene was open.
+                renzora_scene_api::HideInHierarchy,
                 Name::new("vp-pivot-label"),
             ));
         }

@@ -5,10 +5,10 @@ use bevy::prelude::*;
 use bevy::window::SystemCursorIcon;
 
 use renzora_editor_framework::EditorCommands;
-use renzora_ember::cursor_icon::HoverCursor;
-use renzora_ember::font::{icon_glyph, icon_text, EmberFonts};
-use renzora_ember::theme::text_primary;
-use renzora_ember::UiInteraction;
+use renzora_ui::cursor_icon::HoverCursor;
+use renzora_ui::font::{icon_glyph, icon_text, EmberFonts};
+use renzora_ui::theme::text_primary;
+use renzora_ui::UiInteraction;
 use renzora_theme::ThemeManager;
 
 use super::col;
@@ -68,10 +68,10 @@ pub(super) fn action_btn(
 /// the dock to a viewport-only leaf while maximized and restore the saved tree
 /// when un-maximized (the egui dock handles this itself in renzora_editor_framework).
 pub(super) fn viewport_maximize_dock(
-    max: Option<Res<renzora_ui::ViewportMaximized>>,
-    dock: Option<ResMut<renzora_ember::dock::Dock>>,
-    dirty: Option<ResMut<renzora_ember::dock::DockDirty>>,
-    mut saved: Local<Option<renzora_ember::dock::DockTree>>,
+    max: Option<Res<renzora_shell_api::ViewportMaximized>>,
+    dock: Option<ResMut<renzora_ui::dock::Dock>>,
+    dirty: Option<ResMut<renzora_ui::dock::DockDirty>>,
+    mut saved: Local<Option<renzora_ui::dock::DockTree>>,
     mut last: Local<Option<usize>>,
 ) {
     let (Some(mut dock), Some(mut dirty)) = (dock, dirty) else {
@@ -93,7 +93,7 @@ pub(super) fn viewport_maximize_dock(
             .get(slot)
             .copied()
             .unwrap_or("viewport");
-        dock.tree = renzora_ember::dock::DockTree::leaf(panel);
+        dock.tree = renzora_ui::dock::DockTree::leaf(panel);
     } else if let Some(tree) = saved.take() {
         dock.tree = tree;
     }
@@ -128,8 +128,8 @@ pub(super) fn update_header_visuals(
     )>,
     mut texts: Query<(&mut Text, &mut TextColor)>,
     undo: Option<Res<renzora_undo::UndoStacks>>,
-    tabs: Option<Res<renzora_ui::DocumentTabState>>,
-    maximized: Option<Res<renzora_ui::ViewportMaximized>>,
+    tabs: Option<Res<renzora_shell_api::DocumentTabState>>,
+    maximized: Option<Res<renzora_shell_api::ViewportMaximized>>,
     theme: Option<Res<ThemeManager>>,
 ) {
     let Some(theme) = theme else { return };
@@ -249,7 +249,7 @@ pub(super) fn header_action_click(
                 let slot = max_slot.map(|m| m.0).unwrap_or(0);
                 cmds.push(move |w: &mut World| {
                     let mut m =
-                        w.get_resource_or_insert_with(renzora_ui::ViewportMaximized::default);
+                        w.get_resource_or_insert_with(renzora_shell_api::ViewportMaximized::default);
                     // Toggle: maximizing the already-maximized viewport restores;
                     // otherwise maximize this one (swapping straight from another).
                     m.0 = if m.0 == Some(slot) { None } else { Some(slot) };

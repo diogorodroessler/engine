@@ -1,0 +1,767 @@
+[workspace]
+resolver = "2"
+# Glob auto-includes every crate under `crates/` so adding a new plugin
+# only requires creating its directory — no manual workspace.members
+# update. `cargo check -p renzora_<name>` works from the root, and
+# `[workspace.lints]` / `[workspace.dependencies]` propagate cleanly.
+members = [
+    # No "." for the root crate: a workspace root that is a package is always a
+    # member, and cargo reads "." as covering every path under the root, which
+    # made each crate in `exclude` an explicit member and so never excluded.
+    # The contracts: one `renzora_*_api` crate per job, which engine crates build
+    # on instead of on each other.
+    "crates/api/*",
+    # A contract's own proc-macro crate, nested in it (e.g.
+    # `crates/api/renzora_editor_api/macros` = `renzora_editor_api_macros`).
+    "crates/api/*/macros",
+    # What hands the contracts out: `renzora`, the one name plugins and Rust
+    # scripts import, and the shared images that keep every contract and the UI
+    # framework singular across the editor, the game and every plugin.
+    "crates/shared/*",
+    # Every engine crate and plugin.
+    "crates/renzora_*",
+    # Nested editor halves of split dual-mode crates (e.g.
+    # `crates/renzora_engine/editor` = `renzora_engine_editor`). The lean
+    # runtime crate sits at `crates/renzora_<name>/`; its editor-only code lives
+    # in the nested `editor/` subcrate, linked only by the editor bundle. A
+    # member glob that matches nothing is a hard error, so this stays valid only
+    # while ≥1 `editor/` subcrate exists.
+    "crates/renzora_*/editor",
+    # NOTE: `xtask` (`cargo renzora`) is deliberately NOT a member — it is its
+    # own workspace root. It generates the plugin `path` dependencies, and cargo
+    # refuses to load a workspace with a dangling one, so as a member it could
+    # not be built to repair the very tree it maintains. See `xtask/Cargo.toml`.
+<<<<<<< HEAD
+    # Third-party crates built on Bevy, carried in the tree and pointed at
+    # `bevy/` (CLAUDE.md §8). `crates/` holds only Renzora's own crates. Listed
+    # explicitly, not globbed, so `bevy_oxr`, its own vendored workspace, is not
+    # picked up.
+    "vendor/bevy_hui",
+    # ThirdParty crates
+    "crates/thirdparty/wgpu_3dgs/*"
+=======
+    # Third-party crates built on Bevy are carried in `vendor/`, pointed at
+    # `bevy/` (CLAUDE.md §8), and built only as dependencies. One that should be
+    # a member is listed here explicitly, not globbed, so `bevy_oxr`, its own
+    # vendored workspace, is not picked up.
+>>>>>>> upstream/main
+]
+# Trees that come in as git subtrees and build only as dependencies: Bevy (its
+# own workspace) and the single-crate subtrees, which would otherwise be claimed
+# as members of this workspace by sitting inside it. Excluded so they are never
+# linted or tested as Renzora code, and so a subtree pull never has to touch a
+# workspace list.
+exclude = [
+    "bevy",
+    "vendor/bevy_oxr",
+    "vendor/dlss_wgpu",
+    "vendor/vleue_navigator",
+]
+# Physics is Renzora Physics (`crates/renzora_physics`, module `engine`), the engine's
+# own. Avian, and the four crates vendored only for it (bevy_heavy,
+# bevy_transform_interpolation, glam_matrix_extras, glamx), were removed on
+# 2026-12-01; git history has them.
+# Installed plugins are distributed through the marketplace and built where they
+# are installed, never here.
+# (The old egui-based `disabled/renzora_vr_editor` was deleted — the VR editor
+# is being rebuilt from scratch on the ember/bevy_ui shell. Park any future
+# not-yet-compiling crates under `disabled/`, outside the `crates/*` glob.)
+
+# Every crate inherits these via `[lints] workspace = true`, so this table must
+# exist even when empty. It previously carried an `unexpected_cfgs` allow for
+# `cfg(feature = "dlopen")`: `renzora::add!` emitted that cfg into every calling
+# crate, warning in the ones with no such feature. The dlopen FFI path is gone,
+# so the allow is no longer needed.
+[workspace.lints.rust]
+
+[workspace.dependencies]
+# `dynamic_linking` is intentionally NOT in workspace defaults — it pulls
+# in `bevy_dylib` (dylib-only), which can't link into iOS staticlib or
+# Android cdylib builds. The desktop binary (`renzora_app`) opts in via
+# its own `[dependencies]` entry; cargo's feature unification under
+# `--workspace` propagates it to plugin crates so they end up with the
+# same bevy compilation as the host, and therefore the same `bevy::World`
+# TypeId an installed plugin binds against. Mobile/wasm builds
+# under `cargo build -p <mobile_crate>` only see their own dep tree
+# (resolver = "2") and stay clean of dynamic_linking.
+# Bevy feature policy (read before touching this list).
+# Plugins bind against ONE shared `bevy_dylib`, and its compiled feature set IS
+# the API surface every plugin can reach. So we enable a deliberately
+# MAXIMAL-but-valid set here, once: "everything a plugin could practically want"
+# minus the three things that physically cannot be blanket-enabled —
+# (1) mutually-exclusive backends, (2) platform-specific features, (3) dev/CI/
+# trace features. Per-target backend choices live in the `wasm` feature below
+# and the mobile crates, not here. Widening this set later invalidates every
+# installed plugin's stamp and rebuilds the lot, so we front-load it.
+#
+# Deliberately OMITTED (each would be an ABI bump to add — do it with eyes open):
+#   meshlet, meshlet_processor                    ENABLED below (experimental
+#                                                   virtual geometry)
+#   (bevy_solari IS enabled below — it backs the renzora_solari plugin.)
+#   dlss, force_disable_dlss                      NVIDIA proprietary SDK: not here,
+#                                                   but in the opt-in root `dlss`
+#                                                   feature, which `cargo renzora`
+#                                                   enables when the SDK is found
+#   trace_chrome, detailed_trace, track_location, dev/CI only — OFF (they tax every
+#     trace_tracy_memory, bevy_dev_tools,           frame and would skew a profile);
+#     bevy_ci_testing, bevy_debug_stepping,         all OFF — `trace_tracy` too
+#     bevy_ui_debug, debug, *glam_assert,           (see `plugins/tracy`). Plain
+#                                                   `trace` is ON, below.
+#     embedded_watcher, hotpatching, schedule_data
+#   zstd_c, reflect_auto_register_static,         superseded by the chosen
+#     default_no_std / critical-section / libm / web   std + zstd_rust variants
+#   statically-linked-dxc, spirv_shader_passthrough, raw_vulkan_init   per-backend
+#   webgl2/webgpu/x11/wayland/android-*/accesskit_unix   per-target (see wasm/mobile)
+#   ghost_nodes                                   REMOVED 2026-07: it was enabled
+#     but `GhostNode` is used exactly zero times in the workspace, and the feature
+#     is not free to leave on. It swaps `bevy_ui`'s `UiChildren` for a much slower
+#     implementation on the editor's hottest path: `is_changed()` — called once per
+#     UI node per frame by `update_children_recursively` — short-circuits only when
+#     a node's children actually changed, so in steady state every node falls
+#     through to `iter_ghost_nodes()`, which returns a `Box<dyn Iterator>`, i.e. ONE
+#     HEAP ALLOCATION PER UI NODE PER FRAME. `iter_ui_children` likewise builds and
+#     reverses a `SmallVec<[Entity; 8]>` (heap-allocating for any node with >8
+#     children — dock lists, hierarchy rows and asset grids all exceed that) where
+#     the non-ghost path returns a plain slice iterator. With ~5k UI entities that
+#     is the dominant term in `ui_layout_system`.
+#     Re-adding it is an ABI bump AND a perf regression — only do so if something
+#     genuinely needs to park a non-UI entity mid-hierarchy, and measure first.
+#     NOTE the two impls are NOT equivalent beyond cost: the ghost `iter_ui_children`
+#     filters children to `Or<(With<Node>, With<GhostNode>)>`, the non-ghost one
+#     yields the raw `Children` slice unfiltered. That is safe here only because
+#     every `bevy_ui` consumer (stack, update, ui_surface, layout, accessibility)
+#     re-filters on `&Node` itself, and because ghost traversal always required the
+#     explicit `GhostNode` marker — a bare component-less child was never traversed
+#     under either setting.
+#
+# SOURCE: `bevy/`, Bevy's `main` as a git subtree, by path. Nothing built on
+# Bevy comes from crates.io (CLAUDE.md §8): every crate in the build, ours and
+# vendored, reaches this one copy, so there is one Bevy across the dlopen
+# boundary. No `version`: `main` calls itself a pre-release (`0.20.0-dev`), which
+# a plain "0.20" requirement would refuse.
+bevy = { path = "bevy", default-features = false, features = [
+    # ── The `2d` / `3d` / `ui` metas, EXPANDED LEAF BY LEAF ──────────────────
+    # Bevy's default is the four metas `2d, 3d, ui, audio`. We take
+    # `default-features = false` and re-add all but `audio` — Renzora's audio is
+    # its own (`plugins/audio`), so `bevy_audio` (and its rodio/cpal/symphonia
+    # stack) is never used anywhere in the engine.
+    #
+    # The other three are written out leaf by leaf instead of named, because
+    # **a meta-feature cannot be partially stripped.** The lean exporter shrinks a
+    # game by deleting feature strings from this list, so anything reachable only
+    # through `3d` survives every attempt to remove it. That was not theoretical:
+    # `capabilities.rs`'s `render_3d` listed `bevy_pbr` for removal while `3d` sat
+    # here re-enabling it, so the toggle did nothing at all. Three more crates
+    # arrived the same way through `default_platform` — which `2d`, `3d` AND `ui`
+    # each pull in — and shipped in every exported game despite the notes below
+    # claiming they had been dropped as unused: `sysinfo_plugin` (→ sysinfo),
+    # `bevy_gilrs` (→ gilrs, gilrs-core) and `bevy_clipboard` (→ arboard).
+    #
+    # This set is the exact union of `2d + 3d + ui` for Bevy 0.20.0, verified by
+    # diffing the resolved feature list either side of the expansion. Keep it
+    # exact: on a Bevy bump, re-derive it from that release's `Cargo.toml` — the
+    # `2d`/`3d`/`ui` entries and the `default_app`, `default_platform`,
+    # `common_api`, `*_api`, `*_bevy_render`, `scene` and `picking` groups they
+    # expand into. Five members (`bevy_light`, `hdr`, `morph`, `morph_animation`,
+    # `bevy_post_process`) are NOT repeated here — they already appear below with
+    # their own notes, and a duplicate would survive the exporter deleting one.
+    #
+    # `default_app` — app scaffolding; all three metas need it.
+    "async_executor", "bevy_asset", "bevy_log", "bevy_state", "reflect_auto_register",
+    # `default_platform` — windowing and OS integration. `x11`/`wayland` are
+    # Linux-only and `webgl2` wasm-only: inert on other targets, but dropping them
+    # would leave those platforms with no windowing backend, so they stay. The
+    # last four are the strippable ones and now have capabilities.
+    "std", "bevy_winit", "multi_threaded", "custom_cursor",
+    "webgl2", "x11", "wayland",
+    "bevy_gilrs", "bevy_clipboard", "default_font", "sysinfo_plugin",
+    # `gamepad` listed SEPARATELY from `bevy_gilrs`, which is the only thing that
+    # would otherwise enable it. The two are different layers: `gamepad` is
+    # `bevy_input`'s ECS surface (`GamepadButton`, `GamepadAxis`, the events),
+    # used by six runtime crates — renzora, renzora_engine, renzora_gamepad,
+    # renzora_input, renzora_scripting, renzora_settings — while `bevy_gilrs` is
+    # the OS backend that feeds it. Naming it here is what lets the Gamepad
+    # capability drop the backend without deleting the types those crates
+    # compile against; a game built that way simply never sees a pad connect.
+    "gamepad",
+    # `scene` + `picking`
+    "bevy_scene", "bevy_world_serialization",
+    "bevy_picking", "mesh_picking", "sprite_picking", "ui_picking",
+    # `common_api`: the part 2d, 3d and ui share. `bevy_curve` is new in 0.20,
+    # which split curves and easing (`EaseFunction`) out of `bevy_math`.
+    "bevy_animation", "bevy_camera", "bevy_color", "bevy_curve", "bevy_gizmos", "bevy_image",
+    "bevy_mesh", "bevy_shader", "bevy_material", "bevy_text", "bevy_window", "png",
+    # Render stack shared by all three.
+    "bevy_render", "bevy_core_pipeline", "bevy_gizmos_render",
+    # `2d` proper.
+    "bevy_sprite", "bevy_sprite_render",
+    # `3d` proper. `bevy_light` (listed further down) does NOT depend on bevy_pbr,
+    # which is what lets a 2D export keep lights and atmosphere after the rest of
+    # this group goes.
+    "bevy_pbr", "bevy_gltf", "gltf_animation", "bevy_mikktspace",
+    "bevy_anti_alias", "ktx2", "zstd_rust", "smaa_luts", "tonemapping_luts",
+    "bevy_light",
+    # `ui` proper.
+    "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "bevy_input_focus",
+    "serialize",
+    # extra engine subsystems
+    # (bevy_remote / BRP deliberately omitted — nothing in the editor or the
+    # exported game uses the Bevy Remote Protocol, and it was the sole puller of
+    # bevy_dev_tools, which would otherwise re-introduce bevy_pbr into a 2D build.)
+    #
+    # DROPPED (2026-07 slim pass) — each had ZERO references in the workspace,
+    # and nothing has asked for them since:
+    #   bevy_feathers            Renzora's UI is `renzora_ui`. The only mention
+    #                              left is a colour constant copied by hand in
+    #                              `renzora_grid/src/infinite_grid.rs`.
+    #   bevy_settings            unused.
+    #   sysinfo_plugin           NOT actually dropped — see the expansion above.
+    #     Removing it from this list achieved nothing, because `default_platform`
+    #     (reached from `2d`/`3d`/`ui`) turned it straight back on, so `sysinfo`
+    #     shipped in every export for a year. It is now named explicitly above and
+    #     stripped by the `diagnostics` capability. Same story for `bevy_gilrs`
+    #     and `bevy_clipboard`. Treat this whole list with suspicion: "not
+    #     mentioned here" never meant "not compiled".
+    #   bevy_camera_controller   unused — the editor has its own camera rig
+    #     free_camera, pan_camera  (`renzora_camera`).
+    #   reflect_functions        unused.
+    # `reflect_documentation` is KEPT pending a check on whether inspector
+    # tooltips read reflected doc strings.
+    "reflect_documentation",
+    # Shader languages: WGSL only. There are 186 `.wgsl` files in the tree and
+    # ZERO `.glsl`/`.vert`/`.frag`/`.spv`/`.wesl`, so `shader_format_glsl`,
+    # `shader_format_spirv` and `shader_format_wesl` were all dead weight —
+    # each pulls its own translation stack (naga backends) into every build.
+    # Image formats — ONLY the ones `renzora_import` actually sniffs/handles.
+    # Dropped `ff`, `ico`, `pnm`, `qoi`, `tiff`: Bevy never has to decode them.
+    # The importer does accept `.tif`/`.tiff`, but bakes every texture into an
+    # `.rmip`, so the TIFF codec lives in `renzora_rmip`'s `bake` feature instead. Everything below IS reached
+    # (see `renzora_import/{gltf_pass,fbx_ufbx,obj}.rs` + the asset browser), so do
+    # not trim this list further without re-checking those sniffers — a
+    # stripped codec means the importer accepts a file the engine then can't decode.
+    # NOTE: `capabilities.rs` groups gif/bmp/tga as strippable `image_extra`; that
+    # is correct for a LEAN EXPORT (a shipped game with no such assets) but not for
+    # this base build, which is also the editor.
+    "bmp", "dds", "exr", "gif", "hdr", "jpeg", "tga",
+    "webp", "zlib",
+    # `basis-universal` is NOT here — it lives in `renzora_app`'s
+    # `cfg(not(target_arch = "wasm32"))` dependency block, because it cannot
+    # build for the web. See the note there.
+    # (audio formats intentionally dropped — decoding lives in the audio plugin)
+    # (`compressed_image_saver` + `asset_processor` dropped below — unused.)
+    # PBR / rendering detail — the texture-slot features below are all live in the
+    # material system (`renzora_material`): transmission, clearcoat/multi-layer,
+    # anisotropy and specular maps each have inspector fields and importer paths.
+    # DROPPED: `pbr_clustered_decals`, `pbr_light_textures`: nothing uses them.
+    # `experimental_pbr_pcss` is ON: it adds the soft-shadow fields every light's
+    # inspector edits. It must stay on in EVERY build, exports included, because
+    # it adds fields to `DirectionalLight` / `PointLight` / `SpotLight` themselves:
+    # a scene saved by an editor that had it would carry `soft_shadow_size` and
+    # friends, and a game built without it has no such fields to read them into.
+    "experimental_pbr_pcss",
+    # `trace` is ON: it wraps every system and render system in a span, which is
+    # what the companion's profiler records (`renzora::profiling`). Measured
+    # 2026-10-28 on 2000 systems: no difference within noise while nothing records
+    # (a system's span is created once at setup; a run only enters and exits it),
+    # and about 10 ns per span enter or exit while recording. This is plain
+    # `trace`, NOT `trace_tracy`: see the note on that below.
+    "trace",
+    # The four optional PBR texture sets are NOT here — they live in
+    # `renzora_app`'s `cfg(not(target_arch = "wasm32"))` block, because together
+    # they blow WebGPU's per-stage sampler limit. See the note there.
+    # `morph`/`morph_animation` KEPT pending a check on whether the GLTF/FBX
+    # importers pass blend shapes through — no code names `MorphWeights`, but the
+    # feature gates an import capability, not an API surface.
+    "morph", "morph_animation",
+    # LUT/data features — NOT code-referenced by design; they gate embedded data
+    # bevy_pbr samples at runtime, so grep can never justify them. `bluenoise_texture`
+    # is sampled by bevy_pbr's SSR, deferred and environment-map passes; `area_light_luts` interacts with the deferred
+    # bind-group layout (see `renzora_engine/src/scene_io.rs`); `dfg_lut` is the
+    # specular BRDF table and changes PBR output if removed.
+    "bluenoise_texture", "dfg_lut", "area_light_luts",
+    # Experimental hardware-raytraced lighting — backs the `renzora_solari`
+    # plugin (Bevy's `SolariPlugins`). Enabling it recompiles `bevy_dylib`, which
+    # moves every installed plugin's stamp and rebuilds the lot on next launch.
+    "bevy_solari",
+    # built-in post-process effect stack (vignette, lens distortion, chromatic aberration)
+    "bevy_post_process",
+    # clipboard / fonts / ui — `system_clipboard` and `clipboard_image` are NOT
+    # here; they reach for `arboard`, which is desktop-only. Same wasm exclusion
+    # as `basis-universal` / `file_watcher`; see `renzora_app`'s target block.
+    "system_font_discovery",
+    # asset IO / processing
+    # DROPPED: `asset_processor` + `compressed_image_saver` (Bevy's offline asset
+    # pipeline — Renzora has its own `.rmip` texture pipeline and never enabled
+    # Bevy's processor at runtime) and `web_asset_cache` (nothing reads it).
+    # DROPPED: `http`/`https` (Bevy's URL asset source). They were kept "for the
+    # editor (marketplace/asset browsing)", but nothing ever loaded an asset by
+    # URL through `AssetServer` — the marketplace, thumbnails, sign-in and the
+    # update check all went through the engine's own client, and that client is
+    # now `plugins/http` behind the `renzora_net` boundary. Keeping these was
+    # therefore paying `bevy_asset`'s `ureq` + rustls/ring/webpki-roots (~20
+    # packages) for a code path with no callers. The `remote_assets` capability
+    # is retained in `renzora_export` so a game that DOES want URL assets can
+    # turn them back on.
+    # `file_watcher` KEPT pending a similar check: the theme/shader hot-reload
+    # uses its own mtime polling, so Bevy's watcher may be unused. It is NOT
+    # here either — same wasm-only exclusion as `basis-universal` above.
+    # NOTE: `trace_tracy` is deliberately NOT enabled. Bevy installs its Tracy
+    # tracing layer inside `LogPlugin` at boot whenever that feature is compiled
+    # in, with no runtime off-switch — so it would arm Tracy on every launch and
+    # grow RAM until a profiler connects, regardless of any in-app toggle. Tracy
+    # is instead opt-in via the Tracy plugin from the marketplace (frame marks +
+    # diagnostic plots, started only on its toggle). Per-system CPU zones need a
+    # dedicated profiling build that re-adds `trace_tracy`, which is kept out of
+    # the normal build for the reason above.
+    # DROPPED: `meshlet` + `meshlet_processor` (experimental virtual geometry).
+    # Nothing in the workspace referenced them, and `meshlet_processor` was the
+    # sole consumer of `metis-sys`, whose vendored C is the only reason
+    # `docker/windows/Dockerfile` carries a cross-compile workaround — that hack
+    # can go with it.
+] }
+
+[package]
+name = "renzora_app"
+version = "0.2.0"
+edition = "2021"
+default-run = "renzora"
+
+[[bin]]
+name = "renzora"
+path = "src/main.rs"
+
+[features]
+# `dynamic_linking` is in the DEFAULT set so every ordinary build — the editor,
+# `cargo renzora`, `cargo check`, the `--workspace` dist builds, the dedicated
+# server — links ONE shared `bevy_dylib` instead of baking a private copy of
+# Bevy into each binary. Two separate things need that sharing:
+#
+#   * Link time. Both binaries are ~200-270 MB statically, and relinking the
+#     whole of Bevy dominates every single build.
+#   * Type identity. Rust derives a type's `TypeId` from how it was compiled, so
+#     two independently-linked copies of Bevy disagree about what `Transform`
+#     is. One shared dylib means one answer, which is the whole prerequisite for
+#     a plugin ever holding `&mut World`.
+#
+# It is a *feature* rather than an inline dep flag so the lean release exporter
+# can drop it with `--no-default-features --features runtime`, producing a fully
+# static single binary (static Bevy + static std, no dylibs) — see
+# `crates/renzora_export` and `[profile.dist-lean]`.
+default = ["runtime", "xr", "dynamic_linking"]
+# One binary, always runtime-shaped. The editor is no longer a compile-time
+# feature: it ships as the `renzora_editor` cdylib loaded at startup
+# from beside the exe (Operation Merge). Present → the binary is the editor;
+# absent → the same binary is the exported game. The runtime binary is also
+# the dedicated server (launch with `--server` to boot headless) and the
+# host/listen server (`--host`). No separate editor/server feature or binary.
+runtime = ["dep:renzora_runtime"]
+# NVIDIA DLSS Ray Reconstruction for Solari. Never in `default`: it builds only
+# where the DLSS SDK 310.9.1, the Vulkan SDK and clang are installed, so CI and
+# every other machine stay as they were. `cargo renzora` turns it on by itself
+# when `DLSS_SDK` points at that SDK, and stages the DLSS libraries beside the
+# binary. At run time a GPU, driver or renderer without Ray Reconstruction gets
+# Renzora's own denoiser instead (see crates/renzora_solari/src/dlss.rs).
+dlss = ["runtime", "renzora_runtime/dlss"]
+# Shared dynamic linking, for BOTH shared images: `bevy_dylib` (Bevy) and
+# `renzora_dylib` (the contract crate). ON by default (above); the lean exporter
+# turns it OFF for a static release binary. Mobile/wasm lanes never enable it
+# (they build via `--no-default-features --features <wasm|…>` or their own
+# crates), so these dylib-only crates — which can't link into an iOS staticlib /
+# Android cdylib / wasm — correctly stay out of those builds.
+#
+# Two things about the contract half are not obvious.
+#
+# It is a SEPARATE crate rather than `renzora` growing a `dylib` crate-type,
+# because `renzora_dylib` depends ON `renzora` — so `renzora` cannot depend back
+# on it without a cycle. Pulling the dylib into the link graph is enough on its
+# own: rustc computes the dependency format per final artifact, so once the
+# shared image is present every intermediate crate resolves `renzora` to it
+# rather than embedding a second copy.
+#
+# And it is forwarded through `renzora_runtime` rather than depended on here,
+# for the same reason `xr` is: BOTH binaries need it, and only `renzora_app` has
+# a feature table. A dependency declared here would reach the runtime binary and
+# silently miss `renzora_editor_app` — which has no `[features]` at all, but does
+# depend on `renzora_runtime`.
+dynamic_linking = ["bevy/dynamic_linking", "renzora_runtime?/dynamic_linking"]
+# OpenXR/VR boot mode: launching with `--vr` renders the game into a headset
+# (see `renzora_runtime::add_xr_rendering` / `renzora_xr`). In `default` so
+# every desktop build can be a VR runtime; the wasm/mobile lanes never enable
+# it, and the lean exporter's `--no-default-features --features runtime` drops
+# it unless a game opts back in.
+xr = ["renzora_runtime?/xr"]
+# Link the game's plugins INTO the binary instead of loading them from
+# `plugins/` beside it. Set only by the lean exporter, and only in its throwaway
+# copy of the workspace, where it also fills in the otherwise-empty
+# `renzora_static_plugins` crate. A dev-tree build with this on links nothing
+# extra — the checked-in crate returns an empty list — so turning it on by hand
+# is harmless and pointless.
+static_plugins = ["dep:renzora_static_plugins"]
+# Compile the project's `.rs` scripts INTO the binary instead of loading each as
+# a dylib. Set only by the lean exporter, in the same throwaway workspace copy,
+# where it also fills in the otherwise-empty `renzora_static_scripts` crate.
+#
+# This is what makes Rust scripts work in an exported game at all. A lean binary
+# links Bevy statically, so there is no shared image for a script dylib to bind
+# to and `RustScriptPlugin` refuses to register a backend — an exported game
+# reports `No backend for Some("rs")`. Compiling the source in removes the
+# boundary instead of trying to make it safe.
+#
+# Forwarded only — the crate that needs the generated table is
+# `renzora_rust_script`.
+#
+# `renzora/static_scripts` is NOT named here or anywhere in the dev tree. It is
+# enabled solely by the manifest the exporter GENERATES for
+# `renzora_static_scripts` inside `target/export-src/`. That distinction is
+# load-bearing: cargo unifies features across a build and every build here is
+# `--workspace`, so naming it in a checked-in manifest would compile `renzora`
+# with the feature for the whole dev tree — dropping `#[no_mangle]` from
+# `script!` and leaving every script dylib the editor builds with no findable
+# entry point.
+static_scripts = ["renzora_runtime?/static_scripts"]
+# Throwaway PROFILING build for Tracy: adds Bevy's Tracy layer for a full flame
+# graph + per-system Statistics in Tracy. The per-system CPU spans themselves come
+# from `bevy/trace`, which every build now has (see the feature list above), so
+# the companion's profiler needs none of this; `bevy/trace_tracy` installs the
+# Tracy layer (CPU zones + one frame mark/frame) and the GPU-timestamp zones in
+# bevy_render; `renzora_runtime`'s matching feature adds `RenderDiagnosticsPlugin`
+# so those GPU zones actually record. Build+run it with
+# `cargo renzora --features profiling` (native) or `renzora run -- --features profiling`.
+#
+# Deliberately out of `default`: compiling `trace_tracy` recompiles `bevy_dylib`,
+# which changes the SDK every installed plugin is built against, so each one
+# rebuilds itself once on the next launch (plugins ship as source; their stamp
+# is a content hash).
+# Keep the in-app "Tracy Profiler" toggle (Settings → Plugins) OFF in this build:
+# Bevy already frame-marks, and the `plugins/tracy` bridge marking too would
+# double-count every frame.
+profiling = ["bevy/trace", "bevy/trace_tracy", "renzora_runtime?/profiling"]
+# The web lane's entry point: `--no-default-features --features wasm`, which is
+# how it drops `dynamic_linking` and `xr` (neither exists on wasm).
+#
+# **It must not forward a single `bevy/<feature>`, and that is not a style rule.**
+# The lean exporter strips Bevy features by DELETING STRINGS from this manifest's
+# dependency tables (`build::strip_bevy_features`); a `bevy/bevy_pbr` forwarded
+# from a crate feature is re-enabled after the deletion, so the capability toggle
+# silently does nothing. That is the same class of bug that made `render_3d` a
+# no-op on desktop while the `3d` meta sat in the dependency list re-enabling it.
+#
+# Nothing was lost removing them: every one of the eighteen `bevy/*` entries this
+# list used to carry is already in `[workspace.dependencies].bevy`, which applies
+# to every target. The nineteenth, `webgpu`, is the one genuinely web-only entry
+# and now lives in the `cfg(target_arch = "wasm32")` dependency block below —
+# where the exporter can see and strip it like any other, rather than behind a
+# feature name it does not know to look through.
+wasm = ["runtime"]
+
+[dependencies]
+# `dynamic_linking` is pulled by the `dynamic_linking` feature (in `default`),
+# NOT pinned here — so it can be dropped for a static lean build via
+# `--no-default-features`. Feature unification under `--workspace` still
+# propagates the default-on feature to every plugin crate's bevy dep, so they
+# share one `bevy_dylib` instance and matching TypeIds. Mobile builds
+# (`-p renzora-ios` / `-p renzora-android`) don't see this dep and compile bevy
+# without dynamic_linking — bevy_dylib stays out of their staticlib/cdylib link.
+bevy = { workspace = true }
+
+# Single shared library — `editor` feature on this crate adds editor extras.
+renzora_runtime = { path = "crates/renzora_runtime", optional = true }
+uuid = "1"
+
+# Misc
+renzora = { path = "crates/shared/renzora", default-features = false }
+# `dlss_runtime`, which `main` consults before the GPU starts.
+renzora_platform_api = { path = "crates/api/renzora_platform_api" }
+# The generated list of plugins linked into the binary. Optional because it is
+# empty (and so pure overhead) in every build but a lean export that asked for
+# static plugins — see the `static_plugins` feature above.
+renzora_static_plugins = { path = "crates/renzora_static_plugins", optional = true }
+renzora_postprocess = { path = "crates/renzora_postprocess" }
+toml = "0.8"
+log = { version = "*", features = ["max_level_debug", "release_max_level_warn"] }
+
+# ── Bevy features the web cannot have ────────────────────────────────────────
+# Held here, target-gated, rather than in `[workspace.dependencies].bevy`, so
+# that the wasm lane simply never turns them on. Feature unification still
+# spreads both to every crate's `bevy` dep on desktop — this is a subtraction
+# for ONE target, not an opt-in for the rest, and desktop behaviour is unchanged.
+#
+#   file_watcher     Bevy refuses it outright: `compile_error!("The
+#                    \"file_watcher\" feature for hot reloading does not work on
+#                    Wasm.")`. Nothing is lost — the theme/shader hot-reload uses
+#                    its own mtime polling.
+#   basis-universal  Builds a vendored C++ transcoder through `cc`. Targeting
+#                    wasm32-unknown-unknown there is no libc sysroot, so clang
+#                    dies on `'stdlib.h' file not found`. (Web basis support
+#                    would mean an emscripten target, not a feature flag.)
+#   system_clipboard Pulls `arboard`, which has no web backend — `bevy_clipboard`
+#   clipboard_image  fails to compile without it. Browser clipboard access is an
+#                    async permissions-gated web API; it would be a separate
+#                    implementation, not this feature.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { workspace = true, features = [
+    "file_watcher",
+    "basis-universal",
+    "system_clipboard",
+    "clipboard_image",
+] }
+
+# ── The PBR texture extensions, which two backends cannot afford ─────────────
+#
+#   pbr_transmission_textures        Together these add roughly eight
+#   pbr_multi_layer_material_textures  texture+sampler pairs to the PBR bind
+#   pbr_anisotropy_texture             group, which takes the fragment stage to
+#   pbr_specular_textures              20 samplers against a per-stage limit of
+#                    16. The result is not a degraded material but no 3D at all:
+#                    `pbr_opaque_mesh_pipeline` fails to create, so
+#                    `main_opaque_pass_3d` produces an invalid command buffer
+#                    every single frame. What ships instead trades transmission,
+#                    clearcoat, anisotropy and specular MAPS for being able to
+#                    render. The underlying material properties still work — it
+#                    is the per-pixel textures that are gone.
+#
+# ── Why macOS is here as well as the web ─────────────────────────────────────
+#
+# This was gated on wasm alone, because WebGPU is where the limit was found. It
+# is not a WebGPU limit. `wgpu-hal`'s Metal backend sets
+#
+#     max_samplers_per_stage: 16,
+#
+# as a flat constant — not conditional on GPU family or argument-buffer tier,
+# unlike `max_textures_per_stage` immediately above it. So every Mac reports 16:
+# Apple Silicon and Intel, both arches, every macOS version.
+#
+# Shipping them on macOS therefore produced an editor that could not draw a
+# frame. It crashed a moment after the window opened, before any UI was visible,
+# with `Too many bindings of type Samplers in Stage ShaderStages(FRAGMENT),
+# limit is 16, count was 20` — issue #107, against `r1-alpha8-nightly-08sep26`
+# on an M1 Pro.
+#
+# One thing about that report is NOT understood, and is worth knowing before
+# trusting this comment too far: the same artifact starts normally on an M4,
+# reaching the editor UI with no crash. The sampler limit is identical on both
+# (the constant above is not conditional), the features are identical, and the
+# default graphics tier is identical — so the difference is presumably in which
+# bind group layout bevy specialises, not in what the hardware permits. Nobody
+# has pinned it down. The features are removed for every Mac rather than for the
+# machines known to fail, because a per-device cargo feature is not a thing that
+# exists and 20 > 16 wherever it is evaluated.
+#
+# Vulkan and D3D12 allow far more samplers per stage, which is why Windows and
+# Linux keep the textures and are the only targets that ever had them.
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))'.dependencies]
+bevy = { workspace = true, features = [
+    "pbr_transmission_textures",
+    "pbr_multi_layer_material_textures",
+    "pbr_anisotropy_texture",
+    "pbr_specular_textures",
+] }
+
+# WASM support: getrandom needs JS backend on wasm32 targets.
+# getrandom has no default backend for wasm32-unknown-unknown — it `compile_error!`s
+# unless the JS backend feature is on. Nothing here calls getrandom directly; these
+# are feature-unification handles, one per major version present in the graph, so
+# whichever transitive dep pulls a given major gets a backend. Two majors are live:
+# 0.3 (several transitive dependencies) and 0.4 via `rand` 0.10 (bevy_math)
+# and `uuid` 1.23. The 0.4 handle is the one that was missing, and its absence is
+# what broke the CI wasm lane: nothing in the tree changed shape, a dependency
+# simply crossed a major boundary. Expect to add a 0.5 line here the next time
+# one does. The 0.2 handle went on 2026-11-21, once nothing else in either web
+# graph pulled 0.2 (`cargo tree --target wasm32-unknown-unknown -i
+# getrandom@0.2.17` showed only the handle) and cargo flagged it as unused.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The web's render backend, and the mirror image of the block above: that one
+# subtracts for wasm, this one adds for it. It sits here rather than in the
+# `wasm` crate feature because the lean exporter strips Bevy features by editing
+# these dependency tables and cannot see through a crate feature's forward —
+# see the note on `wasm` in `[features]`.
+#
+# `webgl2` stays in `[workspace.dependencies]`: bevy needs it compiled in as the
+# fallback path, and having both is how wgpu picks at runtime.
+bevy = { workspace = true, features = ["webgpu"] }
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "0.2.108"
+
+[build-dependencies]
+winres = "0.1"
+
+# ── Two release profiles: `dist` for iterating, `release` for shipping ───────
+#
+# They exist because the two jobs genuinely conflict. Shipping wants the smallest
+# possible binary and does not care that the link takes minutes; iterating wants
+# the link to be fast and does not care that the result is 40% bigger. One
+# profile trying to do both made local builds slow to buy size nobody sees until
+# a release.
+#
+#   cargo renzora / cargo dist / cargo check     -> `dist`     (fast link)
+#   docker/build-all.sh, i.e. every GitHub build -> `release`  (smallest)
+#
+# `dist` is what a contributor uses all day and what `--profile dist` means
+# everywhere in the docs and CI lint/test commands. `release` is only ever
+# selected by the release pipeline — but it IS reproducible by hand
+# (`cargo build --profile release --workspace`), which is the point of making it
+# a named profile rather than a pile of env overrides.
+
+# ── Windows ships THIS profile, not `release` ────────────────────────────────
+#
+# Not a preference — a format limit. A PE export ordinal is 16 bits, so a DLL
+# exports at most 65,535 symbols, and `bevy_dylib` lands either side of that
+# depending only on the optimisation level. Measured on this workspace:
+#
+#     opt-level = 2      41,958   links
+#     opt-level = "s"   269,482   rust-lld: too many exported symbols
+#
+# `"s"` inlines far less, so generic instantiations that `2` folds into their
+# callers survive as separate functions, and a Rust `dylib` exports every one.
+#
+# A per-package override on `bevy_dylib` does NOT fix it: that crate is a thin
+# re-export of `bevy_internal`, so the symbols come from the ~40 upstream `bevy_*`
+# crates and the level that matters is theirs. Setting `package."*"` would reach
+# them but that is most of the code, i.e. the size win itself.
+#
+# So Windows trades binary size for the shared-image plugin system, which needs
+# `bevy_dylib` to exist at all. `build_one` in `docker/build-all.sh` FORCES this
+# profile for any `windows-*` platform rather than trusting its caller to ask for
+# it — the constraint belongs to the target, and a caller that did not know
+# (`renzora build windows`, from the CLI) silently took the `release` default and
+# failed to link. The `windows-arm64` lane, which runs `cargo renzora` instead of
+# that script, still names it via `RENZORA_PROFILE`. Linux and macOS keep
+# `release`, having no such ceiling.
+[profile.dist]
+inherits = "release"
+# Fast to link. `opt-level = 2` and NO LTO — restated explicitly rather than
+# inherited, because `release` below turns thin LTO on and this profile must not
+# pick it up.
+#
+# Do not "optimise" this by copying `release`'s settings here. Thin LTO on this
+# graph is minutes of link time on every single build, and at `opt-level = 2` it
+# does not even shrink anything: measured, it made both binaries BIGGER
+# (170 -> 174 MB, 238 -> 243 MB), because at that opt-level thin LTO's dominant
+# effect is cross-crate *inlining*, which is not size-constrained.
+opt-level = 2
+lto = false
+strip = "symbols"
+# Incremental, because this is the profile every `cargo renzora` builds and
+# `release` (which this inherits) turns it off. Without it a one-line edit
+# recompiled the whole crate it was in from scratch: about 44 s for
+# `renzora_marketplace` alone. With it rustc reuses the previous build's work
+# and only redoes what the edit touched. The cost is disk, in
+# `target/dist/incremental`.
+incremental = true
+
+[profile.dev]
+debug = 0
+# Except for everything outside the workspace members, which here means Bevy's
+# own crates under `bevy/crates/` (crates.io dependencies are never incremental
+# anyway). An incremental crate gives up two things a hot path needs: rustc
+# stops inferring which small functions other crates may inline, so only the
+# ones marked `#[inline]` by hand still inline across a crate boundary, and
+# its code is split into 256 codegen units instead of 16. For an engine
+# crate that is the right trade, because it is edited all day. Bevy is
+# edited only when the maintainer pulls it, and a pull rebuilds those crates
+# from scratch whatever this says, so here incremental only costs runtime
+# speed and the disk its cache takes.
+[profile.dist.package."*"]
+incremental = false
+
+[profile.release]
+# Size-optimised, for what actually ships. `renzora.exe` had reached 187 MB and
+# `renzora-editor.exe` 266 MB, of which 68% was `.text` — monomorphized generic
+# code, not data. There is nothing to sweep out (symbols are already stripped and
+# no debuginfo ships), so the only lever is compiling less code.
+#
+# `opt-level = "s"` AND `lto = "thin"` together, because neither works alone: at
+# `opt-level = 2` thin LTO inlines more than it dead-strips (see `dist` above),
+# while size-opt without LTO leaves the cross-crate dead code in place. Measured
+# together on windows-x64:
+#
+#   renzora.exe         187.0 MB -> 138.2 MB   (.text 134.6 -> 90.9 MB)
+#   renzora-editor.exe  265.6 MB -> 194.3 MB
+#
+# Those are the shipped sizes. Releases used to be UPX-packed on top (down to
+# 24.9 MB and 35.1 MB), which is no longer done — Defender scored the packed
+# `renzora.exe` as a trojan, and packing invalidates code signatures. See
+# docker/build-all.sh. That makes this profile the only size lever left, so the
+# numbers above are the whole story now rather than an intermediate step.
+#
+# `codegen-units` stays at the default (16), NOT 1 — forcing 1 was measured to
+# help only fat LTO, and to cost a lot of build time for little size under thin.
+#
+# `panic` stays `unwind`. The net backend's pump guards its calls with
+# `catch_unwind`; under `panic = "abort"` that becomes a no-op and one panicking
+# request takes the whole editor down instead of being contained. The ~6 MB of
+# `.pdata` unwind tables it would save are not worth that.
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+debug = 0
+incremental = false
+
+# Lean release profile for the single-binary game export.
+#
+# Numerically this is now `release` (same lto + opt-level), but it inherits
+# `dist` and restates them, which is deliberate: the exporter PATCHES these keys
+# per export (see the note on the three overridable keys below), and it must be
+# able to do that to the game it is building without touching what the engine
+# itself is built with.
+#
+# (It used to be separate because `dist`'s lto/codegen-units fed the frozen
+# plugin ABI hash and could not change. There is no such hash any more.)
+#
+# `dist-lean` is only ever invoked by the lean exporter
+# (`--no-default-features --features runtime`, i.e. static Bevy + static std),
+# where there is no dylib boundary or ABI to preserve — so we maximise size
+# reduction: thin LTO to dead-strip unreachable engine code, size-opt, and full
+# symbol strip.
+#
+# `thin` not `fat` LTO: fat LTO merges the whole program into one giant link unit,
+# which on a graph this size made `rust-lld` fail to link the `renzora` dylib;
+# thin LTO keeps per-module units (robust + much faster) while still giving most
+# of the size win.
+#
+# NOT `panic = "abort"`: the `renzora` crate is `dylib`+`rlib`, and the dylib
+# artifact links the precompiled std's `panic_unwind` runtime, which can't be
+# mixed with an `abort` strategy on stable Rust (it would need `-Z build-std` to
+# rebuild std). So we keep the default `unwind`; the lost unwind-table savings
+# are small next to LTO + strip.
+#
+# `codegen-units` is left at `dist`'s default (16) — forcing 1 only helped fat
+# LTO and slows the build a lot for little size gain under thin LTO.
+#
+# `panic`, `opt-level` and `codegen-units` are the three keys the exporter may
+# override PER EXPORT, by patching them into its disposable copy of this manifest
+# (`renzora_export::build::patch_lean_profile`, driven by the Features tab's
+# Panic unwinding / Loop vectorization / Parallel code generation toggles). The
+# values here are what an export gets with all three left at their defaults, so
+# changing one changes every default export — which is the point, but do it on a
+# measurement, not a hunch. Nothing patches the profile in THIS tree.
+[profile.dist-lean]
+inherits = "dist"
+lto = "thin"
+# Not inherited from `dist`: an export is built once, in a throwaway copy of
+# the tree, so incremental's cache would be disk spent on nothing.
+incremental = false
+# 2, not "s", and on a measurement. At "s" a lean macOS (arm64) game aborted
+# half a second after its scene loaded, "pointer being freed was not allocated",
+# in the drop of the `TrackedRenderPass` at the end of
+# `bevy_pbr::render::light::view_shadow_pass`. It reproduced with thin LTO and
+# without it, and went away at 2 and at "z"; the same game ran under `dist`. So
+# the trigger is that one level's codegen, over either `unsafe` UB below us or a
+# miscompile, and which is still open. 2 is the level every `dist` editor build
+# runs, so it is the best-exercised choice. Measured on that game: 120.2 MB at 2,
+# 113.6 MB at "s", 89.7 MB at "z" (the per-export size option, see
+# `renzora_export::build::LeanProfile`).
+opt-level = 2
+strip = "symbols"
+
+[lints]
+workspace = true
+
+# dlss_wgpu (Bevy's DLSS, behind the `dlss` feature) without Direct3D helpers
+# off Windows: 6.0.0 left four undefined NGX D3D symbols in the Linux
+# `libbevy_dylib.so`, which stopped every Linux download built with DLSS from
+# starting. See the note at the top of `vendor/dlss_wgpu/Cargo.toml`.
+[patch.crates-io]
+dlss_wgpu = { path = "vendor/dlss_wgpu" }

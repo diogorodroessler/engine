@@ -31,9 +31,11 @@ renzora_platform_api = { path = "../../api/renzora_platform_api" }
 renzora_scripting_api = { path = "../../api/renzora_scripting_api" }
 renzora_save_api = { path = "../../api/renzora_save_api" }
 renzora_bus_api = { path = "../../api/renzora_bus_api" }
+renzora_video_api = { path = "../../api/renzora_video_api" }
 renzora_animation_api = { path = "../../api/renzora_animation_api" }
 renzora_physics_api = { path = "../../api/renzora_physics_api" }
 renzora_particles_api = { path = "../../api/renzora_particles_api" }
+renzora_ui_api = { path = "../../api/renzora_ui_api" }
 renzora_world_api = { path = "../../api/renzora_world_api" }
 renzora_render_api = { path = "../../api/renzora_render_api" }
 renzora_solari_api = { path = "../../api/renzora_solari_api" }
@@ -45,7 +47,7 @@ renzora_shader_api = { path = "../../api/renzora_shader_api" }
 # crate instead of a module.
 renzora_text_mesh = { path = "../../shared/renzora_text_mesh", optional = true }
 # The UI framework, re-exported as `renzora::ui` under the `ui` feature.
-renzora_ember = { path = "../../renzora_ember", default-features = false, optional = true }
+renzora_ui = { path = "../../renzora_ui", default-features = false, optional = true }
 
 # The contract crate's features, under the same names, so a plugin that selects
 # one on its `renzora` dependency gets the same thing either way it is built.
@@ -73,14 +75,14 @@ static_scripts = ["renzora_scripting_api/static_scripts"]
 static_plugins = ["renzora_platform_api/static_plugins"]
 editor = ["renzora/editor"]
 postprocess = ["renzora_render_api/postprocess"]
-render_3d = ["renzora_render_api/render_3d", "renzora_text_mesh?/render_3d", "renzora_ember?/render_3d"]
-# The UI framework, `renzora_ember`, as `renzora::ui`. Off for a game with no
+render_3d = ["renzora_render_api/render_3d", "renzora_text_mesh?/render_3d", "renzora_ui?/render_3d"]
+# The UI framework, `renzora_ui`, as `renzora::ui`. Off for a game with no
 # UI, which then links no bevy_ui and no text-shaping stack. `renzora_dylib`
 # turns it on for the editor and for every game that has UI, which is what
 # makes ember one shared copy across the editor and every native plugin.
-ui = ["dep:renzora_ember"]
-game_ui = ["ui", "renzora_ember?/game_ui"]
-editor_tools = ["renzora_ember?/editor_tools"]
+ui = ["dep:renzora_ui"]
+game_ui = ["ui", "renzora_ui?/game_ui"]
+editor_tools = ["renzora_ui?/editor_tools"]
 antialiasing = ["renzora_render_api/antialiasing"]
 
 [lints]
