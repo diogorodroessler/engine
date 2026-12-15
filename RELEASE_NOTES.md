@@ -1,5 +1,45 @@
 # Renzora Engine `r1-alpha8`
 
+## 2026-12-15 00:09
+- feat(companion): the Render tab's nodes carry a category strip, a prominent ms number and a cost bar showing the pass's share of a 16.67 ms frame
+- feat(companion): the Render tab fits the viewport width and wraps a wide wave onto a second row instead of scrolling horizontally off-screen
+
+## 2026-12-14 23:23
+- chore(nix): the devShell uses the current nixpkgs library attribute names (libx11 and friends), so `nix develop` no longer prints xorg deprecation warnings on every entry
+- chore(video): dead-code warnings on non-Windows builds are silenced, because the items are constructed only by the Windows Media Foundation decoder
+
+## 2026-12-14 21:28
+- feat(xtask): `cargo renzora shell` drops into the flake's devShell interactively on any host with Nix installed, so plain `cargo check` / `clippy` / `test` work from that shell without a `.envrc` or `direnv`
+
+## 2026-12-14 14:45
+- feat(editor): the Scripting workspace defaults to Hierarchy over Assets on the left and Shader Preview over Problems on the right, so the project tree and diagnostics are visible without opening a bottom panel
+
+## 2026-12-14 14:22
+- fix(companion): the companion window opens on Wayland/NixOS where glow's glutin context-negotiation failed to find a matching GL config
+
+## 2026-12-14 13:05
+- feat(xtask): `cargo renzora` on NixOS enters the repo's flake devShell automatically, so `git clone` and `cargo renzora` is the whole setup
+
+## 2026-12-14 05:04
+- fix(editor): a gizmo Grab tracks the cursor one-to-one in screen space, so the mesh stays under the pointer at any camera distance, and the cursor is visible on the mesh throughout the drag
+
+## 2026-12-13 18:17
+- fix(editor): a gizmo grab, rotate or scale on Wayland no longer logs a cursor-position error during the gesture
+- fix(camera): a Wayland look-drag in a session with only `WAYLAND_SOCKET` no longer logs the cursor-position error
+
+## 2026-12-13 10:23
+- fix(camera): a viewport look-drag on Wayland no longer logs a cursor-position error every frame
+
+## 2026-12-11 21:38
+- fix(render): auto exposure looks as it did before the Bevy update, instead of about two stops brighter and lifting night scenes
+
+## 2026-12-11 21:07
+- chore(engine): updated to the latest Bevy
+- perf(engine): moving entities in large scenes costs less, from Bevy's faster transform propagation
+- feat(solari): reflections and bounced light sample textures at the right mip level, so distant detail shimmers less
+- feat(solari): the reference path tracer tints sunlight through the sky's atmosphere
+- fix(animation): an animation started from a script shows its first pose instead of skipping it
+
 ## 2026-12-11 20:09
 - perf(video): video frames are uploaded in the decoder's compact format and turned into colour on the GPU
 

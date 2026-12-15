@@ -7,14 +7,149 @@
 //! Enter/Left-click confirms, Escape/Right-click cancels.
 
 use bevy::prelude::*;
-use bevy::window::{CursorOptions, PrimaryWindow};
+use bevy::window::{CursorOptions, PrimaryWindow, RawHandleWrapperHolder};
 
 use renzora_shell_api::keybindings::{EditorAction, KeyBindings};
 use renzora_viewport_api::{SnapSettings, ViewportSettings, ViewportState};
 use renzora_project_api::InputFocusState;
 use renzora_editor_framework::{EditorCamera, EditorSelection, HideInHierarchy};
+use renzora_platform_api::desktop_session::is_wayland;
 
 use crate::OverlayGizmoGroup;
+
+// ── Cursor warping ──────────────────────────────────────────────────────────
+
+/// Inset from the viewport edge that the edge wrap uses, so a wrapped pointer
+/// lands inside the viewport rather than on its boundary.
+const EDGE_WRAP_MARGIN: f32 = 5.0;
+
+/// Whether the modal gesture may move the pointer with
+/// `Window::set_cursor_position`.
+///
+/// Wayland rejects that call unless the grab is `Locked`, and this gesture
+/// takes none, so every warp there failed with "cursor position can be set only
+/// for locked cursor" and Bevy logged it as an error: once when a gesture
+/// started with the pointer outside the viewport, and once per frame while a
+/// Grab or Rotate sat at a viewport edge.
+///
+/// Without the wrap the gesture keeps following the pointer across the whole
+/// window, not just the viewport, and pauses when the pointer leaves the
+/// window. Locking the pointer to make the warp legal is the wrong trade,
+/// because the absolute-position deltas the gesture is built on need a pointer
+/// that moves.
+///
+/// Split out of the systems so the Wayland rule is testable.
+fn modal_warps_cursor(wayland: bool) -> bool {
+    !wayland
+}
+
+/// Where a modal gesture's first delta is measured from, and whether the next
+/// frame should only take that baseline.
+///
+/// A gesture started over the viewport uses the pointer as-is. One started
+/// elsewhere is meant to begin on the selection: where a warp is allowed the
+/// pointer is moved to `pivot` before the gesture begins. On Wayland it stays
+/// put, so the first apply frame takes its baseline instead of applying the
+/// pointer-to-pivot gap as a jump (only possible when there is no pointer
+/// reading at all and the pivot is the baseline).
+///
+/// `None` when the gesture cannot start: the pointer is outside the viewport,
+/// there is no pointer reading, and the pivot has no on-screen position.
+fn modal_start_cursor(
+    viewport_hovered: bool,
+    pointer: Option<Vec2>,
+    pivot: Option<Vec2>,
+    warps: bool,
+) -> Option<(Vec2, bool)> {
+    if viewport_hovered {
+        return Some((pointer.unwrap_or(Vec2::ZERO), false));
+    }
+    if warps {
+        Some((pivot?, false))
+    } else {
+        pointer
+            .map(|pointer| (pointer, false))
+            .or(pivot.map(|pivot| (pivot, true)))
+    }
+}
+
+/// World-space size of one logical pixel at the camera-forward depth of
+/// `pivot`.
+///
+/// What makes a Grab stick to the cursor: one pixel of cursor motion scales to
+/// `pixel_world_scale_at_pivot` world units along the camera's right or up
+/// vector, so the mesh's screen-space position tracks the mouse one-to-one. The
+/// old hard-coded `0.02 units/pixel` did not depend on the camera at all, so a
+/// mesh close to the camera moved faster than the cursor and a mesh far from it
+/// moved slower.
+///
+/// The depth is the pivot's projection onto the camera forward direction, not
+/// the straight-line distance: an off-axis pivot has the same pixel-to-world
+/// scale as one at the centre of the viewport at the same forward depth.
+/// Clamped to `0.01` so a pivot that falls behind the camera mid-gesture does
+/// not flip the sign and reverse the direction of travel.
+///
+/// `None` when the viewport has no height yet, or the projection is neither
+/// perspective nor orthographic (e.g. a custom one): the caller freezes the
+/// apply this frame rather than scale pixel motion by a wrong factor.
+fn pixel_world_scale_at_pivot(
+    projection: &Projection,
+    cam_gt: &GlobalTransform,
+    pivot: Vec3,
+    viewport_height: f32,
+) -> Option<f32> {
+    if viewport_height <= 0.0 {
+        return None;
+    }
+    let forward = cam_gt.forward().as_vec3();
+    let depth = (pivot - cam_gt.translation()).dot(forward).max(0.01);
+    match projection {
+        Projection::Perspective(p) => Some(depth * (p.fov * 0.5).tan() * 2.0 / viewport_height),
+        Projection::Orthographic(o) => Some(o.area.height() / viewport_height),
+        _ => None,
+    }
+}
+
+/// Where to move the pointer when a Grab or Rotate reaches a viewport edge:
+/// the opposite side, inset by the margin, so a long gesture keeps going in
+/// the same direction without walking the pointer out of the viewport.
+///
+/// `None` when the pointer is not at an edge, or when the session cannot warp
+/// at all (see [`modal_warps_cursor`]).
+fn edge_wrap_target(
+    cursor: Vec2,
+    viewport_pos: Vec2,
+    viewport_size: Vec2,
+    warps: bool,
+) -> Option<Vec2> {
+    if !warps {
+        return None;
+    }
+
+    let min_x = viewport_pos.x + EDGE_WRAP_MARGIN;
+    let max_x = viewport_pos.x + viewport_size.x - EDGE_WRAP_MARGIN;
+    let min_y = viewport_pos.y + EDGE_WRAP_MARGIN;
+    let max_y = viewport_pos.y + viewport_size.y - EDGE_WRAP_MARGIN;
+
+    let mut target = cursor;
+    let mut wrapped = false;
+    if cursor.x <= min_x {
+        target.x = max_x - EDGE_WRAP_MARGIN;
+        wrapped = true;
+    } else if cursor.x >= max_x {
+        target.x = min_x + EDGE_WRAP_MARGIN;
+        wrapped = true;
+    }
+    if cursor.y <= min_y {
+        target.y = max_y - EDGE_WRAP_MARGIN;
+        wrapped = true;
+    } else if cursor.y >= max_y {
+        target.y = min_y + EDGE_WRAP_MARGIN;
+        wrapped = true;
+    }
+
+    wrapped.then_some(target)
+}
 
 // ── Enums ───────────────────────────────────────────────────────────────────
 
@@ -173,7 +308,9 @@ pub struct ModalTransformState {
     pub start_transforms: Vec<EntityStartState>,
     /// Sensitivity multiplier.
     pub sensitivity: f32,
-    /// Whether we just warped the cursor (skip one frame of delta).
+    /// Whether the next frame's delta is already accounted for: the cursor was
+    /// just warped, the pointer left the window, or the pivot was the gesture's
+    /// start baseline because there was no pointer reading.
     pub just_warped: bool,
     /// Pending grab mode for duplicate-and-move.
     pub pending_grab: bool,
@@ -259,7 +396,7 @@ pub fn modal_transform_input_system(
     // transform sits at world 0,0,0) is nowhere near what's on screen.
     aabbs: Query<(Option<&bevy::camera::primitives::Aabb>, &GlobalTransform), crate::BoundsMeshes>,
     children: Query<&Children>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut windows: Query<(&mut Window, Option<&RawHandleWrapperHolder>), With<PrimaryWindow>>,
     mut cursor_options: Query<&mut CursorOptions, With<PrimaryWindow>>,
     input_focus: Res<InputFocusState>,
     camera_query: Query<(&Camera, &GlobalTransform), With<EditorCamera>>,
@@ -310,7 +447,7 @@ pub fn modal_transform_input_system(
     };
 
     let Some(mode) = mode else { return };
-    let Ok(mut window) = windows.single_mut() else {
+    let Ok((mut window, holder)) = windows.single_mut() else {
         return;
     };
 
@@ -357,22 +494,27 @@ pub fn modal_transform_input_system(
             ))
         });
 
-    let cursor_pos = if viewport_hovered {
-        window.cursor_position().unwrap_or(Vec2::ZERO)
-    } else {
-        let Some(pivot) = pivot_screen_pos else {
-            return;
-        };
-        window.set_cursor_position(Some(pivot));
-        modal.just_warped = true;
-        pivot
+    let warps = modal_warps_cursor(is_wayland(holder));
+    let Some((cursor_pos, rebaseline)) = modal_start_cursor(
+        viewport_hovered,
+        window.cursor_position(),
+        pivot_screen_pos,
+        warps,
+    ) else {
+        return;
     };
+    if !viewport_hovered && warps {
+        window.set_cursor_position(Some(cursor_pos));
+    }
 
-    // Hide cursor for all modal modes (Grab / Rotate / Scale). The warped
-    // pivot position is the anchor; the cursor itself isn't a useful
-    // visual during modal drag.
+    // Grab keeps the cursor visible, because the mesh tracks the cursor
+    // one-to-one in screen space (see `pixel_world_scale_at_pivot`), so the
+    // cursor sits on the selection throughout the drag. Rotate and Scale
+    // convert pixel motion into an angle or a factor instead, and a visible
+    // cursor near the pivot reads wrong because it does not line up with
+    // what it is driving.
     if let Ok(mut cursor) = cursor_options.single_mut() {
-        cursor.visible = false;
+        cursor.visible = matches!(mode, ModalTransformMode::Grab);
     }
     let _ = mode;
 
@@ -397,6 +539,11 @@ pub fn modal_transform_input_system(
 
     if !start_transforms.is_empty() {
         modal.start(mode, cursor_pos, start_transforms);
+        // `start` clears this. It is set only when the pivot, not a pointer
+        // reading, was the start baseline: the first apply frame then takes
+        // the real pointer's position as the new baseline instead of applying
+        // the gap from the pivot as movement.
+        modal.just_warped = rebaseline;
         modal.pivot_screen_pos = pivot_screen_pos;
         modal.pivot_world = avg_pos;
     }
@@ -543,9 +690,9 @@ pub fn modal_transform_apply_system(
     mut modal: ResMut<ModalTransformState>,
     viewport: Option<Res<ViewportState>>,
     viewport_settings: Option<Res<ViewportSettings>>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut windows: Query<(&mut Window, Option<&RawHandleWrapperHolder>), With<PrimaryWindow>>,
     mut transforms: Query<&mut Transform>,
-    camera_query: Query<&GlobalTransform, With<EditorCamera>>,
+    camera_query: Query<(&Projection, &GlobalTransform), With<EditorCamera>>,
 ) {
     if !modal.active {
         return;
@@ -556,10 +703,15 @@ pub fn modal_transform_apply_system(
         .map(|s| s.snap)
         .unwrap_or_default();
 
-    let Ok(mut window) = windows.single_mut() else {
+    let Ok((mut window, holder)) = windows.single_mut() else {
         return;
     };
     let Some(current_cursor_pos) = window.cursor_position() else {
+        // Leaving the window breaks the delta chain. The next reading is a new
+        // baseline, not movement from where the pointer left; without this a
+        // Wayland gesture, which no longer wraps at the viewport edge, jumps
+        // the selection by the exit-to-entry distance.
+        modal.just_warped = true;
         return;
     };
 
@@ -573,35 +725,19 @@ pub fn modal_transform_apply_system(
         modal.last_cursor_pos = current_cursor_pos;
     }
 
-    // Cursor wrapping at viewport edges (skip for scale mode)
+    // Cursor wrapping at viewport edges (skip for scale mode). On Wayland the
+    // wrap cannot run: see `modal_warps_cursor`. There the gesture keeps
+    // following the pointer across the whole window instead of retrying a call
+    // that only logs an error, and pauses when the pointer leaves the window.
     let is_scale = matches!(modal.mode, Some(ModalTransformMode::Scale));
     if !is_scale {
         if let Some(vp) = viewport.as_ref() {
-            let margin = 5.0;
-            let vp_min_x = vp.screen_position.x + margin;
-            let vp_max_x = vp.screen_position.x + vp.screen_size.x - margin;
-            let vp_min_y = vp.screen_position.y + margin;
-            let vp_max_y = vp.screen_position.y + vp.screen_size.y - margin;
-
-            let mut new_pos = current_cursor_pos;
-            let mut should_warp = false;
-
-            if current_cursor_pos.x <= vp_min_x {
-                new_pos.x = vp_max_x - margin;
-                should_warp = true;
-            } else if current_cursor_pos.x >= vp_max_x {
-                new_pos.x = vp_min_x + margin;
-                should_warp = true;
-            }
-            if current_cursor_pos.y <= vp_min_y {
-                new_pos.y = vp_max_y - margin;
-                should_warp = true;
-            } else if current_cursor_pos.y >= vp_max_y {
-                new_pos.y = vp_min_y + margin;
-                should_warp = true;
-            }
-
-            if should_warp {
+            if let Some(new_pos) = edge_wrap_target(
+                current_cursor_pos,
+                vp.screen_position,
+                vp.screen_size,
+                modal_warps_cursor(is_wayland(holder)),
+            ) {
                 window.set_cursor_position(Some(new_pos));
                 modal.last_cursor_pos = new_pos;
                 modal.just_warped = true;
@@ -612,11 +748,24 @@ pub fn modal_transform_apply_system(
     let Some(mode) = modal.mode else { return };
 
     // Camera directions from GlobalTransform
-    let Ok(cam_gt) = camera_query.single() else {
+    let Ok((projection, cam_gt)) = camera_query.single() else {
         return;
     };
     let cam_right = cam_gt.right().as_vec3();
     let cam_up = cam_gt.up().as_vec3();
+
+    // World units per cursor pixel at the pivot's depth. Grab uses it to track
+    // the cursor one-to-one in screen space; a pivot the formula does not
+    // cover freezes the apply for the frame.
+    let viewport_height = viewport.as_ref().map(|v| v.screen_size.y).unwrap_or(0.0);
+    let Some(pixel_world_scale) = pixel_world_scale_at_pivot(
+        projection,
+        cam_gt,
+        modal.pivot_world,
+        viewport_height,
+    ) else {
+        return;
+    };
 
     let delta = modal.accumulated_delta;
 
@@ -635,6 +784,7 @@ pub fn modal_transform_apply_system(
                     delta,
                     cam_right,
                     cam_up,
+                    pixel_world_scale,
                     &snap,
                 );
             }
@@ -798,6 +948,7 @@ fn apply_grab(
     delta: Vec2,
     cam_right: Vec3,
     cam_up: Vec3,
+    pixel_world_scale: f32,
     snap: &SnapSettings,
 ) {
     // Numeric input: use value as distance along axis
@@ -824,38 +975,42 @@ fn apply_grab(
         return;
     }
 
-    let sensitivity = 0.02;
+    // Pixel-delta path: one pixel of cursor motion maps to `pixel_world_scale`
+    // world units along cam_right or cam_up, so the mesh's screen-space
+    // position stays glued to the cursor at the pivot's depth. See
+    // [`pixel_world_scale_at_pivot`].
+    let scale = pixel_world_scale;
 
     let world_delta = match modal.axis_constraint {
-        AxisConstraint::None => (cam_right * delta.x - cam_up * delta.y) * sensitivity,
+        AxisConstraint::None => (cam_right * delta.x - cam_up * delta.y) * scale,
         AxisConstraint::X => {
             let x_on_right = Vec3::X.dot(cam_right);
             let x_on_up = Vec3::X.dot(cam_up);
             let proj = delta.x * x_on_right - delta.y * x_on_up;
-            Vec3::X * proj * sensitivity
+            Vec3::X * proj * scale
         }
         AxisConstraint::Y => {
             let y_on_right = Vec3::Y.dot(cam_right);
             let y_on_up = Vec3::Y.dot(cam_up);
             let proj = delta.x * y_on_right - delta.y * y_on_up;
-            Vec3::Y * proj * sensitivity
+            Vec3::Y * proj * scale
         }
         AxisConstraint::Z => {
             let z_on_right = Vec3::Z.dot(cam_right);
             let z_on_up = Vec3::Z.dot(cam_up);
             let proj = delta.x * z_on_right - delta.y * z_on_up;
-            Vec3::Z * proj * sensitivity
+            Vec3::Z * proj * scale
         }
         AxisConstraint::PlaneYZ => {
-            let move_yz = (cam_right * delta.x - cam_up * delta.y) * sensitivity;
+            let move_yz = (cam_right * delta.x - cam_up * delta.y) * scale;
             Vec3::new(0.0, move_yz.y, move_yz.z)
         }
         AxisConstraint::PlaneXZ => {
-            let move_xz = (cam_right * delta.x - cam_up * delta.y) * sensitivity;
+            let move_xz = (cam_right * delta.x - cam_up * delta.y) * scale;
             Vec3::new(move_xz.x, 0.0, move_xz.z)
         }
         AxisConstraint::PlaneXY => {
-            let move_xy = (cam_right * delta.x - cam_up * delta.y) * sensitivity;
+            let move_xy = (cam_right * delta.x - cam_up * delta.y) * scale;
             Vec3::new(move_xy.x, move_xy.y, 0.0)
         }
     };
@@ -1174,6 +1329,253 @@ mod tests {
         assert_eq!(state.axis_constraint, AxisConstraint::PlaneXY);
     }
 
+    // ── cursor warping ──────────────────────────────────────────────────────
+
+    /// Wayland rejects `set_cursor_position` unless the grab is `Locked`, and
+    /// a modal G/R/S gesture takes no grab. The old code called it at the
+    /// start of a gesture from outside the viewport and every frame the
+    /// pointer sat on a viewport edge, so Bevy logged an error for each one.
+    #[test]
+    fn a_wayland_modal_never_warps_the_pointer() {
+        assert!(!modal_warps_cursor(true));
+        assert!(modal_warps_cursor(false));
+    }
+
+    /// A gesture started with the pointer outside the viewport begins on the
+    /// selection where the pointer can be moved there. On Wayland it starts
+    /// from the real pointer and does not need an on-screen pivot; the
+    /// baseline skip only applies when the pivot itself is the baseline.
+    #[test]
+    fn a_modal_starts_from_the_pointer_or_the_pivot_by_platform() {
+        let pivot = Vec2::new(200.0, 100.0);
+        let pointer = Vec2::new(40.0, 30.0);
+
+        // Over the viewport: the real pointer, no baseline to skip.
+        assert_eq!(
+            modal_start_cursor(true, Some(pointer), Some(pivot), true),
+            Some((pointer, false))
+        );
+        assert_eq!(
+            modal_start_cursor(true, None, Some(pivot), false),
+            Some((Vec2::ZERO, false))
+        );
+
+        // Outside it with a warp: the gesture starts on the selection. A
+        // pointer reading is irrelevant there, and no pivot means no start.
+        assert_eq!(
+            modal_start_cursor(false, Some(pointer), Some(pivot), true),
+            Some((pivot, false))
+        );
+        assert_eq!(modal_start_cursor(false, Some(pointer), None, true), None);
+
+        // Outside it on Wayland: the real pointer, no baseline to skip, and
+        // the pivot is not needed. This is the case where the selection is
+        // behind the camera: the gesture still starts.
+        assert_eq!(
+            modal_start_cursor(false, Some(pointer), Some(pivot), false),
+            Some((pointer, false))
+        );
+        assert_eq!(
+            modal_start_cursor(false, Some(pointer), None, false),
+            Some((pointer, false))
+        );
+        // With no pointer reading at all, the pivot is the baseline and the
+        // gap is skipped.
+        assert_eq!(
+            modal_start_cursor(false, None, Some(pivot), false),
+            Some((pivot, true))
+        );
+        // Nothing to start from.
+        assert_eq!(modal_start_cursor(false, None, None, false), None);
+    }
+
+    /// A pointer that leaves the window breaks the delta chain. The next
+    /// position is a new baseline: without this a Wayland gesture, which no
+    /// longer wraps at the viewport edge, jumps by the exit-to-entry distance.
+    #[test]
+    fn leaving_the_window_rebaselines_the_gesture() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.insert_resource(ModalTransformState {
+            active: true,
+            mode: Some(ModalTransformMode::Grab),
+            last_cursor_pos: Vec2::new(100.0, 100.0),
+            accumulated_delta: Vec2::ZERO,
+            ..Default::default()
+        });
+        let window = world.spawn((Window::default(), PrimaryWindow)).id();
+
+        // No cursor reading: the gesture is paused, not fed a delta.
+        world.run_system_once(modal_transform_apply_system).unwrap();
+        assert_eq!(
+            world.resource::<ModalTransformState>().accumulated_delta,
+            Vec2::ZERO
+        );
+        assert!(world.resource::<ModalTransformState>().just_warped);
+
+        // Re-entering at a different place only establishes the baseline.
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(Some(Vec2::new(300.0, 200.0)));
+        world.run_system_once(modal_transform_apply_system).unwrap();
+        assert_eq!(
+            world.resource::<ModalTransformState>().accumulated_delta,
+            Vec2::ZERO
+        );
+
+        // The next move is measured from the re-entry point.
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(Some(Vec2::new(310.0, 220.0)));
+        world.run_system_once(modal_transform_apply_system).unwrap();
+        assert_eq!(
+            world.resource::<ModalTransformState>().accumulated_delta,
+            Vec2::new(10.0, 20.0)
+        );
+    }
+
+    /// X11, Windows and macOS wrap at every viewport edge, so a long Grab or
+    /// Rotate keeps moving in the same direction instead of stopping at the
+    /// boundary.
+    #[test]
+    fn a_modal_wraps_at_every_viewport_edge() {
+        let pos = Vec2::new(100.0, 50.0);
+        let size = Vec2::new(400.0, 300.0);
+        // The wrap target is the opposite edge, inset by the margin on both
+        // sides, which is the path the old inline code took.
+        let left_target = Vec2::new(490.0, 200.0);
+        let right_target = Vec2::new(110.0, 200.0);
+        let top_target = Vec2::new(300.0, 340.0);
+        let bottom_target = Vec2::new(300.0, 60.0);
+
+        // Inside the viewport there is nothing to wrap.
+        assert_eq!(
+            edge_wrap_target(Vec2::new(300.0, 200.0), pos, size, true),
+            None
+        );
+        assert_eq!(
+            edge_wrap_target(Vec2::new(106.0, 200.0), pos, size, true),
+            None
+        );
+
+        assert_eq!(
+            edge_wrap_target(Vec2::new(105.0, 200.0), pos, size, true),
+            Some(left_target)
+        );
+        assert_eq!(
+            edge_wrap_target(Vec2::new(495.0, 200.0), pos, size, true),
+            Some(right_target)
+        );
+        assert_eq!(
+            edge_wrap_target(Vec2::new(300.0, 55.0), pos, size, true),
+            Some(top_target)
+        );
+        assert_eq!(
+            edge_wrap_target(Vec2::new(300.0, 345.0), pos, size, true),
+            Some(bottom_target)
+        );
+        // Both axes wrap in the same frame at a corner.
+        assert_eq!(
+            edge_wrap_target(Vec2::new(105.0, 345.0), pos, size, true),
+            Some(Vec2::new(490.0, 60.0))
+        );
+    }
+
+    /// On Wayland the same edge positions produce no warp at all, which is
+    /// what stops the once-per-frame error while the pointer sits there.
+    #[test]
+    fn a_wayland_modal_never_wraps_at_the_viewport_edge() {
+        let pos = Vec2::new(100.0, 50.0);
+        let size = Vec2::new(400.0, 300.0);
+        let warps = modal_warps_cursor(true);
+        for cursor in [
+            Vec2::new(105.0, 200.0),
+            Vec2::new(495.0, 200.0),
+            Vec2::new(300.0, 55.0),
+            Vec2::new(300.0, 345.0),
+        ] {
+            assert_eq!(edge_wrap_target(cursor, pos, size, warps), None);
+        }
+    }
+
+    // ── pixel_world_scale_at_pivot ──────────────────────────────────────────
+
+    /// Perspective: scale = depth * tan(fov/2) * 2 / viewport_height. With
+    /// fov = 90°, viewport 1000px tall and a pivot one unit in front of the
+    /// camera, that is `1 * 1 * 2 / 1000 = 0.002`, and twice the depth is
+    /// twice the scale.
+    #[test]
+    fn pixel_world_scale_grows_with_pivot_depth_on_perspective() {
+        use std::f32::consts::FRAC_PI_2;
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: FRAC_PI_2,
+            aspect_ratio: 1.0,
+            ..Default::default()
+        });
+        let cam = GlobalTransform::IDENTITY; // camera at origin, forward = -Z.
+        let near = pixel_world_scale_at_pivot(&projection, &cam, Vec3::new(0.0, 0.0, -1.0), 1000.0)
+            .unwrap();
+        let far = pixel_world_scale_at_pivot(&projection, &cam, Vec3::new(0.0, 0.0, -2.0), 1000.0)
+            .unwrap();
+        assert!((near - 0.002).abs() < 1e-5, "got {near}");
+        assert!((far - 0.004).abs() < 1e-5, "got {far}");
+    }
+
+    /// Orthographic ignores pivot depth: the scale is the ortho world height
+    /// over the viewport height, same at every distance.
+    #[test]
+    fn pixel_world_scale_is_depth_independent_on_orthographic() {
+        let mut ortho = OrthographicProjection::default_3d();
+        ortho.area = Rect::new(-5.0, -5.0, 5.0, 5.0); // world height = 10.
+        let projection = Projection::Orthographic(ortho);
+        let cam = GlobalTransform::IDENTITY;
+        let near = pixel_world_scale_at_pivot(&projection, &cam, Vec3::new(0.0, 0.0, -1.0), 500.0)
+            .unwrap();
+        let far = pixel_world_scale_at_pivot(&projection, &cam, Vec3::new(0.0, 0.0, -100.0), 500.0)
+            .unwrap();
+        assert!((near - 0.02).abs() < 1e-5, "got {near}");
+        assert_eq!(near, far);
+    }
+
+    /// A pivot behind the camera clamps to the floor depth rather than
+    /// flipping the sign and reversing the gesture.
+    #[test]
+    fn pixel_world_scale_clamps_a_pivot_behind_the_camera() {
+        use std::f32::consts::FRAC_PI_2;
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: FRAC_PI_2,
+            aspect_ratio: 1.0,
+            ..Default::default()
+        });
+        let cam = GlobalTransform::IDENTITY;
+        // +Z is behind the camera (forward = -Z); dot gives a negative depth.
+        let scale = pixel_world_scale_at_pivot(&projection, &cam, Vec3::new(0.0, 0.0, 5.0), 1000.0)
+            .unwrap();
+        // Clamped to `0.01`: 0.01 * tan(45°) * 2 / 1000 = 2e-5. Positive and tiny,
+        // which stalls the grab rather than reversing it.
+        assert!(scale > 0.0, "expected a positive scale, got {scale}");
+        assert!((scale - 2e-5).abs() < 1e-7, "got {scale}");
+    }
+
+    /// A zero-height viewport (before layout) and a projection the formula
+    /// does not cover both read as `None`, so the apply freezes for the
+    /// frame rather than producing nonsense motion.
+    #[test]
+    fn pixel_world_scale_is_none_without_a_viewport_or_a_known_projection() {
+        use std::f32::consts::FRAC_PI_2;
+        let perspective = Projection::Perspective(PerspectiveProjection {
+            fov: FRAC_PI_2,
+            aspect_ratio: 1.0,
+            ..Default::default()
+        });
+        let cam = GlobalTransform::IDENTITY;
+        assert!(pixel_world_scale_at_pivot(&perspective, &cam, Vec3::ZERO, 0.0).is_none());
+        assert!(pixel_world_scale_at_pivot(&perspective, &cam, Vec3::ZERO, -1.0).is_none());
+    }
+
     // ── apply_grab ──────────────────────────────────────────────────────────
 
     #[test]
@@ -1184,12 +1586,13 @@ mod tests {
 
         let start = start_state(Transform::from_xyz(1.0, 2.0, 3.0));
         let mut transform = Transform::IDENTITY;
-        apply_grab(&mut transform, &start, &modal, Vec2::ZERO, Vec3::X, Vec3::Y, &SnapSettings::default());
+        // `pixel_world_scale` is unused on the numeric path.
+        apply_grab(&mut transform, &start, &modal, Vec2::ZERO, Vec3::X, Vec3::Y, 0.02, &SnapSettings::default());
         assert_eq!(transform.translation, Vec3::new(1.0, 7.0, 3.0));
 
         // Negative value moves the other way.
         modal.numeric_input.toggle_negative();
-        apply_grab(&mut transform, &start, &modal, Vec2::ZERO, Vec3::X, Vec3::Y, &SnapSettings::default());
+        apply_grab(&mut transform, &start, &modal, Vec2::ZERO, Vec3::X, Vec3::Y, 0.02, &SnapSettings::default());
         assert_eq!(transform.translation, Vec3::new(1.0, -3.0, 3.0));
     }
 
@@ -1206,9 +1609,10 @@ mod tests {
             Vec2::new(10.0, 20.0),
             Vec3::X,
             Vec3::Y,
+            0.02,
             &SnapSettings::default(),
         );
-        let expected = Vec3::new(0.2, -0.4, 0.0); // (right*10 - up*20) * 0.02
+        let expected = Vec3::new(0.2, -0.4, 0.0); // (right*10 - up*20) * scale
         assert!((transform.translation - expected).length() < 1e-5);
     }
 
@@ -1227,6 +1631,7 @@ mod tests {
             Vec2::new(10.0, 20.0),
             Vec3::X,
             Vec3::Y,
+            0.02,
             &SnapSettings::default(),
         );
         // The free-move delta would be (0.2, -0.4, 0.0); XZ plane drops Y.
@@ -1248,10 +1653,33 @@ mod tests {
             Vec2::new(10.0, 20.0),
             Vec3::X,
             Vec3::Y,
+            0.02,
             &SnapSettings::default(),
         );
-        // X projects fully onto cam_right: proj = dx = 10 → 10 * 0.02 along X.
+        // X projects fully onto cam_right: proj = dx = 10 → 10 * scale along X.
         assert!((transform.translation - Vec3::new(0.2, 0.0, 0.0)).length() < 1e-5);
+    }
+
+    /// At `pixel_world_scale = 1`, a horizontal pixel of cursor motion moves
+    /// the mesh by one world unit along cam_right. This is the one-to-one
+    /// screen-space tracking the camera-aware scale is designed to deliver.
+    #[test]
+    fn apply_grab_scales_pixel_delta_into_world_delta() {
+        let modal = ModalTransformState::default();
+        let start = start_state(Transform::IDENTITY);
+        let mut transform = Transform::IDENTITY;
+        apply_grab(
+            &mut transform,
+            &start,
+            &modal,
+            Vec2::new(100.0, 50.0),
+            Vec3::X,
+            Vec3::Y,
+            1.0,
+            &SnapSettings::default(),
+        );
+        // Screen Y is inverted: dy = 50 moves -50 along world +Y.
+        assert_eq!(transform.translation, Vec3::new(100.0, -50.0, 0.0));
     }
 
     // ── apply_rotate ────────────────────────────────────────────────────────
